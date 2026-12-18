@@ -21,6 +21,11 @@ static class StudioFast
     public static StudioAnswer? Try(Project p,StudioTurn turn,GameDecompiler game)
     {
         if(turn.Mode is not ("instant" or "direct" or "review") || turn.AllowDelete || turn.Reference!="")return null;
+        if(turn.Selected.Length==0 && TradeEvent.TryCreate(p,turn.Text) is {} trade)
+        {
+            var patch=CodexContract.Apply(p,trade,game,false);
+            return new(patch.Reply,StudioPatch.Diff(p,patch.Project));
+        }
         string[] lines=turn.Text.Normalize(NormalizationForm.FormKC).Split(['\n','\r'],StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
         if(lines.Length==0 || lines.Any(line=>line.Length>320))return null;
         var deck=CardSpeed.Deck.Match(lines[0]);

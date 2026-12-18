@@ -18,7 +18,7 @@ sealed class OfflineCodex : ICodexClient
         string path=Path.Combine(Folder,Guid.NewGuid().ToString("N")+".json");
         string[] args=["--codex-offline-probe",..CodexCli.Arguments(settings,Path.Combine(Folder,"codex_schema.json"),path)];
         if(prompt.Length<900 || args.Any(x=>x.Length>1024))throw new Exception("提示管道检查失败");
-        return CodexCli.Exchange(CodexCli.Command(Environment.ProcessPath!,args),prompt,path,activity,token);
+        return CodexCli.Exchange(CodexCli.Command(Environment.ProcessPath!,args),prompt,path,activity,settings.TimeoutSeconds,token);
     }
     public static int Probe(string[] args)
     {
@@ -167,7 +167,7 @@ static class CodexSmoke
         Assert(settings.ReasoningEffort=="low" && !settings.FastMode && settings.Model=="" &&
             !defaults.Contains("-m") && !defaults.Contains("") && !defaults.Contains("fast_mode") &&
             !defaults.Any(arg=>arg.StartsWith("service_tier=")),"默认使用 CLI 内置模型，不请求加速服务");
-        var chosen=settings with {Model="workshop-test-model",AutoDeploy=false,AutoBuild=true,AutoFixRounds=2,ReasoningEffort="high",FastMode=true};
+        var chosen=settings with {Model="workshop-test-model",AutoDeploy=false,AutoBuild=true,AutoFixRounds=2,ReasoningEffort="high",FastMode=true,TimeoutSeconds=180};
         await api("codex/settings",new{settings=chosen});
         Assert(CodexSettings.Load(dir)==chosen,"设置持久化 / 禁止部署");
         var cli=CodexCli.Arguments(chosen,"contract.json","response.json");

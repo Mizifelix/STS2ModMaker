@@ -220,8 +220,6 @@ sealed class CodexAssistant
             var settings=config.Runtime(profile);
             if(retryEffort!=null)settings=settings with {ReasoningEffort=retryEffort};
             if(autonomy!=null)settings=settings with{GptAutonomy=autonomy.Value};
-            profile.Check();
-            if(profile.Cli)settings.Check();
             if(!CodexSettings.Efforts.Contains(settings.ReasoningEffort))throw new ArgumentException("思考档位无效。");
             byte[] baseline=store.Snapshot(id);
             Project p=ProjectStore.FromSnapshot(baseline);
@@ -234,19 +232,25 @@ sealed class CodexAssistant
                 _=>throw new ArgumentException("选择范围无效，请重新勾选工程条目。")
             };
             if(targets!=null)active=null;
+            string? trade=mode!="selected" && !allowDelete?TradeEvent.TryCreate(p,request):null;
+            if(trade==null)
+            {
+                profile.Check();
+                if(profile.Cli)settings.Check();
+            }
             var chat=Read(id);
             chat.Messages.Add(new("user",request,FocusTarget:active,ScopeMode:mode,SelectedItems:mode=="selected"?selected:null));
             Save(id,chat);
             var cts=CancellationTokenSource.CreateLinkedTokenSource(closing);
             current=cts;
             progress=new(id,Guid.NewGuid().ToString("N"),"正在解析需求…","");
-            _=Task.Run(()=>Run(p,baseline,chat,settings,profile,active,mode,targets,request,allowDelete,cts,timer));
+            _=Task.Run(()=>Run(p,baseline,chat,settings,profile,active,mode,targets,request,allowDelete,cts,timer,trade));
             return progress;
         }
     }
 
     async Task Run(Project p,byte[] baseline,Chat chat,CodexSettings settings,AiProfile profile,ItemRef? active,string mode,HashSet<ItemRef>? targets,string request,
-        bool allowDelete,CancellationTokenSource cts,Stopwatch timer)
+        bool allowDelete,CancellationTokenSource cts,Stopwatch timer,string? trade)
     {
         var token=cts.Token;
         string id=p.Id;
@@ -256,13 +260,14 @@ sealed class CodexAssistant
         string? deployment=null,failure=null;
         bool committed=false,local=false;
         string effort=settings.ReasoningEffort;
-        ChatMessage Stamp(ChatMessage m)=>m with {ElapsedMs=timer.ElapsedMilliseconds,Effort=effort,Local=local,ProfileName=local?"本地快模":profile.Name,Model=local?null:settings.Model};
+        ChatMessage Stamp(ChatMessage m)=>m with {ElapsedMs=timer.ElapsedMilliseconds,Effort=local?null:effort,Local=local,ProfileName=local?"本地快模":profile.Name,Model=local?null:settings.Model};
         try
         {
             token.ThrowIfCancellationRequested();
-            var provider=Provider(profile);
+            // A complete local event must not read API credentials, including on a compiler error.
+            var provider=new Lazy<ICodexClient>(()=>Provider(profile));
             bool simple=!settings.GptAutonomy && targets==null && effort=="low" && !CodexPrompt.RequiresJudgment(request);
-            string? text=simple?QuickCreation.TryCreate(p,request):null;
+            string? text=trade??(simple?QuickCreation.TryCreate(p,request):null);
             local=text!=null;
             if(!local)
             {
@@ -274,7 +279,7 @@ sealed class CodexAssistant
                 HashSet<string> fields=[];
                 string prompt=CodexPrompt.Compose(game,p,active,chat,request,allowDelete,targets:targets,scopeMode:mode,http:!profile.Cli,outputKinds:fields);
                 settings=settings with {OutputSchema=CodexContract.Schema(fields)};
-                var response=await provider.Ask(settings,prompt,Activity,token);
+                var response=await provider.Value.Ask(settings,prompt,Activity,token);
                 chat.SessionId=response.SessionId;
                 text=response.Text;
             }
@@ -289,7 +294,7 @@ sealed class CodexAssistant
                 Phase("正在纠正费用或事件分支…");
                 string retry=CodexPrompt.Compose(game,p,active,chat,request,allowDelete,targets:targets,scopeMode:mode,http:!profile.Cli)
                     +"\n上次答复未应用："+ex.Message+"。请重新按原始指令返回整批变更；费用用 cost 和 upgradedCost 明确目标，costUp 留空；事件 next 为从 0 开始的有效页码或 -1。";
-                var response=await provider.Ask(settings with {ReasoningEffort=effort},retry,Activity,token);
+                var response=await provider.Value.Ask(settings with {ReasoningEffort=effort},retry,Activity,token);
                 result=CodexContract.Apply(p,response.Text,game,allowDelete,selected:mode=="selected"?targets:null,request:request);
             }
             var candidate=result.Project;
@@ -311,7 +316,7 @@ sealed class CodexAssistant
                     if(repairs.Length>0)build=build with {Log=repairs.ToString()+build.Log};
                     break;
                 }
-                catch(InvalidOperationException e) when(fixes<settings.AutoFixRounds && scope.Count>0 && e.Message.StartsWith("dotnet.exe exit="))
+                catch(InvalidOperationException e) when(trade==null && fixes<settings.AutoFixRounds && scope.Count>0 && e.Message.StartsWith("dotnet.exe exit="))
                 {
                     var failed=CodexPrompt.FailedItems(id,e.Message,scope);
                     if(failed.Count==0)throw;
@@ -323,7 +328,7 @@ sealed class CodexAssistant
                     Phase($"按本机签名修复（第 {fixes} 轮 · {effort}）…");
                     HashSet<string> correctionKinds=[];
                     string repair=CodexPrompt.Compose(game,candidate,null,chat,targets==null?request:"只修复定位到的条目，保留已实现的玩法。",false,failed,diagnostics,http:!profile.Cli,outputKinds:correctionKinds);
-                    var correction=await provider.Ask(settings with {ReasoningEffort=effort,OutputSchema=CodexContract.Schema(correctionKinds)},repair,Activity,token);
+                    var correction=await provider.Value.Ask(settings with {ReasoningEffort=effort,OutputSchema=CodexContract.Schema(correctionKinds)},repair,Activity,token);
                     chat.SessionId=correction.SessionId;
                     token.ThrowIfCancellationRequested();
                     var patch=CodexContract.Apply(candidate,correction.Text,game,false,failed);

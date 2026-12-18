@@ -8,6 +8,8 @@ window.workshopAI=(()=>{
  let probe=0,checking=false,catalog,switching=false;
  const usable=()=>connected||!!settings&&settings.protocol!=='codex-cli'&&(settings.hasApiKey||['127.0.0.1','localhost','[::1]'].includes(new URL(settings.baseUrl).hostname));
  const picker=$('#aiProfile');
+ const eventRequest=text=>/^(?:新增|新建|添加|创建|制作)(?:一个)?事件/.test(text.trim());
+ const timedOut=m=>m.failed&&/超时|CLI\s*超过\s*\d+\s*秒/.test(m.text);
  const ideas=[
   ['card','每次打出，伤害 +1','新增变量卡 晶锋 1费 自定义变量 Bonus 基础3 升级+2，造成Bonus点伤害，每次打出伤害+1'],
   ['spark','易伤金光 · 斩杀回能','把勾选的卡牌和遗物统一加上前后置逻辑：攻击牌遇到易伤目标时金光增伤，斩杀后回 1 费抽 1 张。由你自由判断遗物如何配合与平衡。'],
@@ -51,7 +53,7 @@ window.workshopAI=(()=>{
  function controls(){
   const working=running();
   panel.dataset.busy=String(working);
-  send.disabled=!working&&(!usable()||busy||switching);
+  send.disabled=!working&&((!usable()&&!eventRequest(draft.value))||busy||switching);
   const watchFace=$('#aiTimer');
   if(working&&!ticker){
    started=performance.now();watchFace.hidden=false;watchFace.textContent='0.0 秒';
@@ -61,12 +63,15 @@ window.workshopAI=(()=>{
   draft.disabled=locking;
   draft.placeholder=working?'继续输入按 Enter 并行发送 · 点停止只取消原任务':'描述你想做的玩法，也可粘贴分章清单或批量卡牌…';effort.disabled=picker.disabled=!settings||working||switching||!settingsBox.hidden;
   $('#aiDelete').disabled=working;
-  panel.querySelectorAll('[data-ai="settings"],[data-ai="clear"],[data-ai^="undo:"],[data-ai^="retry:"],[data-ai="deploy"],[data-ai="art"]').forEach(b=>b.disabled=working||switching);
+  panel.querySelectorAll('[data-ai="settings"],[data-ai="clear"],[data-ai^="undo:"],[data-ai^="retry:"],[data-ai^="recover:"],[data-ai="deploy"],[data-ai="art"]').forEach(b=>b.disabled=working||switching);
   if($('#projects'))$('#projects').disabled=locking;
   const tip=$('#aiProgress');tip.hidden=!working;
   const phase=job?.phase||'准备当前工程…';
   tip.querySelector('b').textContent=advanced?phase:phase.replaceAll('Codex','助手').replaceAll('DLL','模组').replaceAll(' API','资料');
-  tip.querySelector('small').textContent=job?.activity||'Ctrl+J 可开并行栏';
+  const waiting=job?.running&&settings?.protocol==='codex-cli'&&/正在生成结构化变更|正在分析 .*项/.test(phase);
+  tip.querySelector('small').textContent=waiting
+    ?(job.activity||'等待回应')+' · 有新进展自动续时 · 可停止或 Ctrl+J 并行'
+    :job?.activity||'Ctrl+J 可开并行栏';
   main.querySelectorAll('[data-pick],[data-column]').forEach(el=>el.disabled=locking||!!el.dataset.column&&!p.items.some(i=>i.kind===el.dataset.column));
   if(p)setContext()
  }
@@ -142,10 +147,11 @@ window.workshopAI=(()=>{
    const source=!advanced?(m.profileName==='本机 Codex CLI'?'本机助手':m.profileName):[m.profileName,m.model?'('+m.model+')':''].filter(Boolean).join(' ');
    const duration=['耗时 '+(m.elapsedMs/1000).toFixed(1)+(advanced?'s':' 秒'),m.effort&&m.effort!=='none'?tierName(m.effort):'',source].filter(Boolean).join(' · ');
    const timing=m.elapsedMs>0?`<span class="aiTiming" title="${H(duration)}">${H(duration)}</span>`:'';
-   const retryLabel=aiReasoning(settings?.protocol)?(m.effort==='max'?'重试（最高档）':'重试（提升思考档位）'):'重试';
+   const retryLabel=timedOut(m)?'重试（本地优先，不升档）':aiReasoning(settings?.protocol)?(m.effort==='max'?'重试（最高档）':'重试（提升思考档位）'):'重试';
    const retry=(m.canRetry||legacy)&&chat.messages[n-1]?.role==='user'?action('retry:'+n,retryLabel,'thin outline'):'';
+   const recover=timedOut(m)&&chat.messages[n-1]?.role==='user'?action('recover:'+n,'取回原文','thin ghost'):'';
    const sender=m.role==='user'?'你':icon('spark')+(m.local?'本地模板':'造物助手');
-   const row=`${cards?`<div class="aiItems${group?' batchResults':''}">${cards}</div>`:''}${m.snapshot&&!m.undone?badge:''}${timing}${actions}${retry}`;
+   const row=`${cards?`<div class="aiItems${group?' batchResults':''}">${cards}</div>`:''}${m.snapshot&&!m.undone?badge:''}${timing}${actions}${retry}${recover}`;
    return `<article class="aiMessage ${m.role==='user'?'user':''} ${m.failed?'failed':''}"><small class="speaker">${sender}</small><div class="reply"><p>${H(legacy?'上次生成未完成，工程未改动。':m.text)}</p>${detail}${row?`<div class="aiActions">${row}</div>`:''}</div></article>`
   }).join(''):welcome();
   feed.scrollTop=feed.scrollHeight;
@@ -244,7 +250,7 @@ window.workshopAI=(()=>{
  });
  window.addEventListener('resize',fitDock);
  draft.addEventListener('focus',checkLogin);
- draft.addEventListener('input',sizeDraft);
+ draft.addEventListener('input',()=>{sizeDraft();if(!usable())controls()});
  $('.aiSpark').innerHTML=icon('spark');
  $('#aiClose').innerHTML='收起对话'+icon('chevronDown');
  $('#aiExpand').innerHTML='对话记录'+icon('chevronUp');
@@ -322,6 +328,11 @@ window.workshopAI=(()=>{
   }
   if(busy)return;
   if(!expanded())openDock(true);
+  if(!usable()&&!switching&&eventRequest(text)&&!$('#aiDelete').checked&&(retry?.scopeMode||scopeMode)!=='selected'){
+   await window.taskDesk.forward(text,'instant',false,false);
+   if(!retry){draft.value='';sizeDraft()}
+   return
+  }
   if(!usable()||switching){toggleHint('请在助手设置里检查当前方案连接。');return}
   const active=retry?retry.focusTarget:scopeMode==='active'?target():null;
   const mode=retry?retry.scopeMode||'active':scopeMode==='none'?'active':scopeMode;
@@ -359,9 +370,13 @@ window.workshopAI=(()=>{
     useCatalog(await call('preference',{id:settings.id,preferGpt:!settings.gptAutonomy}));setContext();
     say(settings.gptAutonomy?'智能判断':'简单指令优先 · 条件与批量仍交给智能助手');return
    }
+   case 'recover':{
+    if(draft.value.trim()&&!confirm('输入框已有草稿，要换成上次的需求吗？'))return;
+    draft.value=chat.messages[+a-1].text;sizeDraft();controls();draft.focus();return
+   }
    case 'retry':{
     const last=chat.messages[+a],prior=chat.messages[+a-1];
-    const next=!aiReasoning(settings.protocol)?'none':tiers[Math.min(tiers.length-1,tiers.indexOf(last.effort||settings.reasoningEffort)+1)];
+    const next=!aiReasoning(settings.protocol)?'none':timedOut(last)?last.effort||settings.reasoningEffort:tiers[Math.min(tiers.length-1,tiers.indexOf(last.effort||settings.reasoningEffort)+1)];
     await ask({...prior,effort:next});return
    }
    case 'log':go('build');return;

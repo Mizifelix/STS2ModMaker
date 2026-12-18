@@ -14,6 +14,10 @@ static class WorkshopCheck
             foreach(string name in new[]{"WebView2Loader.dll","web/index.html","web/app.js","web/tasks.js","web/ancientStudio.js"})
                 if(Resource(name).Length==0)throw new InvalidDataException(name);
             log.WriteLine("PASS embedded WebView2 loader and desktop assets");
+            CliTimeoutTests.Run();
+            log.WriteLine("PASS CLI progress/idle/total limits");
+            TradeEventTests.Run();
+            log.WriteLine("PASS two-option event, linked relic, price changes, incomplete/duplicate requests");
             StudioPatchTests.Run();
             log.WriteLine("PASS merge, undo, conflict and schema checks");
             var source=AncientPlay.Create();

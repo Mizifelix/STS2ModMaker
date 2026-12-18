@@ -12,6 +12,8 @@ sealed record CodexSettings
     public string Model { get; init; }="";
     public string ReasoningEffort { get; init; }="low";
     public bool FastMode { get; init; }
+    public const int DefaultIdleSeconds=300;
+    public int TimeoutSeconds { get; init; }=DefaultIdleSeconds;
     public bool AutoBuild { get; init; }=true;
     public int AutoFixRounds { get; init; }=2;
     public bool GptAutonomy { get; init; }=true;
@@ -36,6 +38,7 @@ sealed record CodexSettings
         if(!ValidPath(CodexPath)) throw new ArgumentException("未找到 Codex CLI，请在设置中选择本机 codex.exe 或 codex.cmd 的绝对路径。");
         if(Model!=""&&!Regex.IsMatch(Model,@"\A[A-Za-z0-9][A-Za-z0-9._/:-]{0,159}\z"))throw new ArgumentException("模型名格式不正确");
         if(!Efforts.Contains(ReasoningEffort)||AutoFixRounds is <0 or >2)throw new ArgumentException("思考档位或修复次数无效");
+        if(TimeoutSeconds is <1 or >3600)throw new ArgumentException("CLI 空闲超时需为 1–3600 秒。");
         if(AutoDeploy && !AutoBuild)throw new ArgumentException("自动部署需要同时启用编译验证");
     }
     public void Save(string folder)
@@ -51,6 +54,22 @@ interface ICodexClient
 {
     Task<CliStatus> Status(CodexSettings settings,CancellationToken token);
     Task<CodexReply> Ask(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token);
+}
+
+// Only new CLI events buy time. Repeated status lines cannot move the deadline.
+sealed class CliDeadline(int seconds)
+{
+    readonly HashSet<(string Event,string Item,int Revision)> seen=[];
+    internal TimeSpan Total {get;}=TimeSpan.FromSeconds(Math.Min(seconds*4,3600));
+    internal TimeSpan Expires {get;private set;}=TimeSpan.FromSeconds(seconds);
+
+    internal bool Renew(TimeSpan elapsed,string kind,string item="",int revision=0)
+    {
+        if(elapsed>=Expires || Expires==Total || !seen.Add((kind,item,revision)))return false;
+        var next=elapsed+TimeSpan.FromSeconds(seconds);
+        Expires=next<Total?next:Total;
+        return true;
+    }
 }
 
 sealed class CodexCli(string folder) : ICodexClient
@@ -86,10 +105,10 @@ sealed class CodexCli(string folder) : ICodexClient
             catch(InvalidOperationException) when(p.HasExited) { }
         }
         using var cancel=token.Register(Kill);
-        var error=p.StandardError.ReadToEndAsync();
+        var error=p.StandardError.ReadToEndAsync(token);
         async Task Output()
         {
-            while(await p.StandardOutput.ReadLineAsync() is string s)line(s);
+            while(await p.StandardOutput.ReadLineAsync(token) is string s)line(s);
         }
         var stdout=Output();
         try
@@ -104,8 +123,7 @@ sealed class CodexCli(string folder) : ICodexClient
                 // A CLI argument error can close stdin before the prompt is fully written.
                 if(!p.WaitForExit(1500) || p.ExitCode==0)throw;
             }
-            await p.WaitForExitAsync();
-            await stdout;
+            await Task.WhenAll(p.WaitForExitAsync(),stdout,error).WaitAsync(token);
             token.ThrowIfCancellationRequested();
             return (p.ExitCode,await error);
         }
@@ -161,16 +179,14 @@ sealed class CodexCli(string folder) : ICodexClient
                 if(!File.Exists(schema)||File.ReadAllText(schema)!=scoped)Write(schema,scoped);
         }
         var start=Local(settings,Arguments(settings,schema,path));
-        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(120));
-        try {return await Exchange(start,prompt,path,activity,deadline.Token);}
-        catch(OperationCanceledException) when(!token.IsCancellationRequested)
-        {
-            throw new TimeoutException("本轮 CLI 超过 120 秒，已停止此进程。需求保留；可分栏拆分机制，或用「先古事件」离线导入。");
-        }
+        return await Exchange(start,prompt,path,activity,settings.TimeoutSeconds,token);
     }
-    internal static async Task<CodexReply> Exchange(ProcessStartInfo start,string prompt,string path,Action<string> activity,CancellationToken token)
+    internal static async Task<CodexReply> Exchange(ProcessStartInfo start,string prompt,string path,Action<string> activity,int idleSeconds,CancellationToken token)
     {
+        var budget=new CliDeadline(idleSeconds);
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        var watch=Stopwatch.StartNew();
+        deadline.CancelAfter(budget.Expires);
         string? session=null;
         long? tokens=null;
         string problem="";
@@ -182,27 +198,41 @@ sealed class CodexCli(string folder) : ICodexClient
             using(doc)
             {
                 var e=doc.RootElement;
-                if(!e.TryGetProperty("type",out var type))return;
-                switch(type.GetString())
+                if(!e.TryGetProperty("type",out var type)||type.ValueKind!=JsonValueKind.String)return;
+                string kind=type.GetString()!;
+                void Progress(string message,string item="",int revision=0)
+                {
+                    var now=watch.Elapsed;
+                    if(budget.Renew(now,kind,item,revision))deadline.CancelAfter(budget.Expires-now);
+                    activity(message);
+                }
+                switch(kind)
                 {
                     case "thread.started":
-                        if(e.TryGetProperty("thread_id",out var id)&&Guid.TryParse(id.GetString(),out var uuid))session=uuid.ToString();
-                        activity("会话已建立");break;
-                    case "turn.started":activity("正在理解需求与上下文");break;
+                        if(e.TryGetProperty("thread_id",out var id)&&id.ValueKind==JsonValueKind.String&&Guid.TryParse(id.GetString(),out var uuid))
+                        {
+                            session=uuid.ToString();
+                            Progress("会话已建立");
+                        }
+                        break;
+                    case "turn.started":Progress("正在理解需求与上下文");break;
                     case "item.started":
+                    case "item.updated":
                     case "item.completed":
-                        if(e.TryGetProperty("item",out var item)&&item.TryGetProperty("type",out var k))
-                            activity(k.GetString() switch {
+                        if(e.TryGetProperty("item",out var item)&&item.ValueKind==JsonValueKind.Object &&
+                            item.TryGetProperty("type",out var k)&&k.ValueKind==JsonValueKind.String)
+                            Progress(k.GetString() switch {
                                 "command_execution"=>"正在查阅本地资料与 API",
                                 "agent_message"=>"正在整理结构化变更",
                                 _=>"正在分析机制与模型依赖"
-                            });
+                            },item.TryGetProperty("id",out var key)?key.ToString():k.GetString()!,
+                              kind=="item.updated"?item.GetRawText().GetHashCode():0);
                         break;
                     case "turn.completed":
                         if(e.TryGetProperty("usage",out var usage) && usage.ValueKind==JsonValueKind.Object &&
                             usage.TryGetProperty("input_tokens",out var input) && usage.TryGetProperty("output_tokens",out var output))
                             tokens=input.GetInt64()+output.GetInt64();
-                        activity("已收到结构化答复");break;
+                        Progress("已收到结构化答复");break;
                     case "turn.failed":
                         if(e.TryGetProperty("error",out var err)&&err.TryGetProperty("message",out var msg))problem=msg.GetString()!;
                         break;
@@ -211,7 +241,7 @@ sealed class CodexCli(string folder) : ICodexClient
         }
         try
         {
-            var (exit,stderr)=await Pipe(start,prompt,OnLine,token);
+            var (exit,stderr)=await Pipe(start,prompt,OnLine,deadline.Token);
             if(exit!=0||!File.Exists(path))
             {
                 string detail=problem.Length>0?problem:string.Join("\n",stderr.Split('\n').Where(x=>!x.StartsWith("WARNING:")).TakeLast(5)).Trim();
@@ -219,7 +249,13 @@ sealed class CodexCli(string folder) : ICodexClient
                 detail=Regex.Replace(detail,@"(?i)(bearer\s+|sk-)[^\s]+","[已隐藏]");
                 throw new InvalidOperationException($"Codex 未返回结果（退出码 {exit}）。请核对网络、模型、思考档位和快速模式。\n"+detail[..Math.Min(detail.Length,1000)]);
             }
-            return new(await File.ReadAllTextAsync(path,Utf8,token),session,tokens);
+            return new(await File.ReadAllTextAsync(path,Utf8,deadline.Token),session,tokens);
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException(budget.Expires==budget.Total
+                ?$"CLI 总时长超时：已达到本轮上限 {budget.Total.TotalSeconds:0} 秒。请拆分任务后重试。"
+                :$"CLI 空闲超时：连续 {idleSeconds} 秒没有新进展。可在接口方案中调整空闲超时，或拆分任务后重试。");
         }
         finally {File.Delete(path);}
     }

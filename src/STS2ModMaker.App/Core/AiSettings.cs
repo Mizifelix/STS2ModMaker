@@ -30,7 +30,8 @@ sealed record AiProfile
     internal bool OpenAI=>Protocol is "openai-chat" or "openai-responses";
 
     internal static AiProfile Default(CodexSettings s)=>new(){
-        Id="local",Name="本机 Codex CLI",CodexPath=s.CodexPath,Model=s.Model,ReasoningEffort=s.ReasoningEffort,FastMode=s.FastMode
+        Id="local",Name="本机 Codex CLI",CodexPath=s.CodexPath,Model=s.Model,ReasoningEffort=s.ReasoningEffort,FastMode=s.FastMode,
+        TimeoutSeconds=s.TimeoutSeconds
     };
 
     static string Protect(string value)=>value.Length==0?"":Convert.ToBase64String(
@@ -108,6 +109,8 @@ sealed record AiProfile
             BaseUrl=draft.Cli?"":Url(draft.BaseUrl,false),
             ProxyUrl=draft.Cli||string.IsNullOrWhiteSpace(draft.ProxyUrl)?"":Url(draft.ProxyUrl,true)
         };
+        if(item.Cli && !input.TryGetProperty("timeoutSeconds",out _))
+            return item with{TimeoutSeconds=prior is {Cli:true}?prior.TimeoutSeconds:CodexSettings.DefaultIdleSeconds};
         if(item.Cli)return item;
         string Secret(string field,string clear,string stored,bool headers)
         {
@@ -137,7 +140,11 @@ sealed record AiProfile
         if((Model.Length>0||requireModel&&!Cli)&&!Regex.IsMatch(Model,@"\A[A-Za-z0-9][A-Za-z0-9._/+:@-]{0,199}\z"))
             throw new ArgumentException("请填写有效模型 ID。");
         if(!CodexSettings.Efforts.Contains(ReasoningEffort))throw new ArgumentException("思考档位无效。");
-        if(Cli)return;
+        if(Cli)
+        {
+            if(TimeoutSeconds is <1 or >3600)throw new ArgumentException("CLI 空闲超时需为 1–3600 秒。");
+            return;
+        }
         if(requireKey&&!new Uri(Url(BaseUrl,false)).IsLoopback && ApiKeyProtected=="")throw new ArgumentException("远程方案需要 API Key。");
         if(TimeoutSeconds is <1 or >3600 || MaxTokens is <1 || Temperature is <0 or >2)
             throw new ArgumentException("超时需为 1–3600 秒，生成上限应大于 0，温度为 0–2。");
@@ -158,6 +165,7 @@ sealed record AiPreferences
 
 sealed record AiSettings
 {
+    public int FormatVersion {get;init;}
     public required string ActiveProfileId {get;init;}
     public required AiProfile[] Profiles {get;init;}
     public bool AutoBuild {get;init;}
@@ -166,12 +174,20 @@ sealed record AiSettings
     public bool PreferGpt {get;init;}
     internal AiProfile Current=>Find(ActiveProfileId);
     internal AiProfile Find(string id)=>Profiles.SingleOrDefault(p=>p.Id==id)??throw new ArgumentException("方案不存在，请刷新。");
+    internal static AiSettings Read(string json)
+    {
+        var saved=Decode<AiSettings>(json);
+        // The old editor wrote 120 for CLI even though only HTTP exposed a timeout.
+        if(saved.FormatVersion!=0)return saved;
+        return saved with {FormatVersion=1,Profiles=saved.Profiles.Select(p=>p.Cli&&p.TimeoutSeconds==120
+            ?p with{TimeoutSeconds=CodexSettings.DefaultIdleSeconds}:p).ToArray()};
+    }
     internal static AiSettings Load(string folder)
     {
         var path=Path.Combine(folder,"ai_providers.json");
         if(File.Exists(path))
         {
-            var saved=Decode<AiSettings>(File.ReadAllText(path));
+            var saved=Read(File.ReadAllText(path));
             var local=saved.Find("local");
             if(!CodexSettings.ValidPath(local.CodexPath))
             {
@@ -185,7 +201,7 @@ sealed record AiSettings
             return saved;
         }
         var s=CodexSettings.Load(folder);
-        var fresh=new AiSettings{ActiveProfileId="local",Profiles=[AiProfile.Default(s)],AutoBuild=s.AutoBuild,
+        var fresh=new AiSettings{FormatVersion=1,ActiveProfileId="local",Profiles=[AiProfile.Default(s)],AutoBuild=s.AutoBuild,
             AutoDeploy=s.AutoDeploy,AutoFixRounds=s.AutoFixRounds,PreferGpt=s.GptAutonomy};
         fresh.WriteFile(folder);
         return fresh;
@@ -193,7 +209,7 @@ sealed record AiSettings
 
     internal object View()=>new{ActiveProfileId,AutoBuild,AutoFixRounds,AutoDeploy,PreferGpt,profiles=Profiles.Select(p=>p.PublicView()).ToArray()};
     internal CodexSettings Runtime(AiProfile p)=>new(){CodexPath=p.CodexPath,Model=p.Model,ReasoningEffort=p.ReasoningEffort,
-        FastMode=p.FastMode,AutoBuild=AutoBuild,AutoFixRounds=AutoFixRounds,AutoDeploy=AutoDeploy,GptAutonomy=PreferGpt};
+        FastMode=p.FastMode,TimeoutSeconds=p.TimeoutSeconds,AutoBuild=AutoBuild,AutoFixRounds=AutoFixRounds,AutoDeploy=AutoDeploy,GptAutonomy=PreferGpt};
 
     internal AiProfile Draft(JsonElement body)
     {
