@@ -63,7 +63,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         return new{list,turns,settings.Model,settings.ReasoningEffort,settings.AutoBuild,limit=Limit,running=Limit-slots.CurrentCount,queued=jobs.Values.Count(job=>job.Phase=="排队中")};
     }
 
-    public async Task<object> Route(string route,JsonElement body,CodexSettings settings)
+    public async Task<object> Route(string route,JsonElement body,CodexSettings settings,IconJob? icons=null)
     {
         string Field(string key)=>body.GetProperty(key).GetString()!;
         string id=Id(Field("id")),thread=Field("thread");
@@ -74,10 +74,16 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         lock(gate)
         {
             if(route=="state")return State(id,thread,settings);
-            if(route=="send")return Send(id,thread,body,settings);
+            if(route=="send")return Send(id,thread,body,settings,icons);
             var history=Get(id,thread);
             var last=history[^1];
             if(last.Key!=Field("turn"))throw new InvalidOperationException("该任务已更新，请刷新。");
+            if(route=="iconPreview" && last.State=="pending")
+            {
+                var ids=last.Edits.Where(e=>e.Kind=="relic" && e.Field=="png").Select(e=>e.Id).ToHashSet();
+                return Read(id,last.Key,"candidate").Items.Where(i=>ids.Contains(i.Id) && i.Png!="")
+                    .Select(i=>new{name=i.Zh,png=i.Png}).ToArray();
+            }
             if(route=="stop" && jobs.TryGetValue(thread,out var job))
             {
                 job.Phase="正在停止";
@@ -93,7 +99,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         }
     }
 
-    object Send(string id,string thread,JsonElement body,CodexSettings settings)
+    object Send(string id,string thread,JsonElement body,CodexSettings settings,IconJob? icons)
     {
         string request=body.GetProperty("text").GetString()!.Trim();
         string mode=body.GetProperty("mode").GetString()!;
@@ -106,7 +112,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         var selected=body.GetProperty("selected").Deserialize<ItemRef[]>(Json)!;
         var focus=body.GetProperty("focus").Deserialize<ItemRef>(Json);
         var turn=new StudioTurn(Guid.NewGuid().ToString("N"),request,mode,body.GetProperty("page").GetString()!,
-            focus,selected,body.GetProperty("allowDelete").GetBoolean(),settings.Model,"running","",[],Reference:body.TryGetProperty("reference",out var source)?source.GetString()!:"");
+            focus,selected,body.GetProperty("allowDelete").GetBoolean(),icons?.Plan.Provider??settings.Model,"running","",[],Reference:body.TryGetProperty("reference",out var source)?source.GetString()!:"");
         string[] images=[];
         if(body.TryGetProperty("images",out var files))
         {
@@ -133,7 +139,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         Save(id,thread,turns);
         var job=new Job(CancellationTokenSource.CreateLinkedTokenSource(closing));
         jobs.Add(thread,job);
-        _=Task.Run(()=>Run(project,thread,turns,turn,settings,job,images));
+        _=Task.Run(()=>Run(project,thread,turns,turn,settings,job,images,icons));
         return new{thread,turn=turn.Key};
     }
 
@@ -170,7 +176,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         }
     }
 
-    async Task Run(Project project,string thread,List<StudioTurn> turns,StudioTurn turn,CodexSettings settings,Job job,string[] images)
+    async Task Run(Project project,string thread,List<StudioTurn> turns,StudioTurn turn,CodexSettings settings,Job job,string[] images,IconJob? icons)
     {
         var timer=Stopwatch.StartNew();
         var token=job.Stop.Token;
@@ -181,10 +187,10 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         try
         {
             Phase("正在本地解析");
-            var local=AncientChat.Try(project,turn,images);
+            var local=icons==null?AncientChat.Try(project,turn,images):null;
             if(images.Length!=0 && local==null)
                 throw new ArgumentException("附图仅在本地处理，未识别完整指令。请分行写「幸运硬币图标换成图1」「第一章先古立绘换成图2」「第一章先古背景换成图3」，复杂效果请另发一条。整轮未改动。");
-            local??=AncientPlan.Try(project,turn,turns.SkipLast(1))??StudioFast.Try(project,turn,game);
+            if(icons==null)local??=AncientPlan.Try(project,turn,turns.SkipLast(1))??StudioFast.Try(project,turn,game);
             bool build=settings.AutoBuild && turn.Mode!="instant";
             string prompt="",retry="";
             long? tokens=0;
@@ -192,16 +198,24 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
             {
                 if(turn.Mode=="ancient")throw new ArgumentException("按「一层：」和「名称：机制」分行，取消勾选、删除或原型限制再试。未联网。");
                 if(offline)throw new ArgumentException("未识别完整指令，未联网。可改用「直接修改」让 Codex 处理。");
-                settings.Check();
+                if(icons==null)settings.Check();
                 Phase("排队中");
                 await slots.WaitAsync(token);
                 acquired=true;
-                Phase("正在连接本机 Codex");
-                prompt=StudioPrompt.Compose(project,turn,turns.SkipLast(1))+await Reference(turn.Reference);
+                if(icons==null)
+                {
+                    Phase("正在连接本机 Codex");
+                    prompt=StudioPrompt.Compose(project,turn,turns.SkipLast(1))+await Reference(turn.Reference);
+                }
             }
             for(int attempt=0;;attempt++)
             {
                 var answer=local;
+                if(icons!=null)
+                {
+                    answer=await icons.Generate(Phase,token);
+                    tokens=null;
+                }
                 if(answer==null)
                 {
                     var reply=await client.Ask(settings with{OutputSchema=StudioPrompt.Schema},prompt+retry,Phase,token);
@@ -215,7 +229,8 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
                 final=turn with{State="answered",Reply=answer.Reply,Repairs=attempt,Local=local!=null,Tokens=tokens};
                 if(answer.Edits.Length==0)break;
                 Phase("正在校验变更与关联");
-                var candidate=StudioPatch.Apply(project,project,answer.Edits,turn.AllowDelete);
+                var edits=local==null && icons==null?RelicIcons.Resolve(project,turn,answer.Edits,game):answer.Edits;
+                var candidate=StudioPatch.Apply(project,project,edits,turn.AllowDelete);
                 var generated=new ModCodeGenerator(game,candidate).Generate(false);
                 var changes=StudioPatch.Diff(project,candidate);
                 if(changes.Length==0)break;
@@ -223,7 +238,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
                 {
                     Phase(attempt==0?"正在隔离编译 DLL 与 PCK":$"修复后重新编译 · 第 {attempt} 轮");
                     try {await CheckBuild(candidate,token);}
-                    catch(InvalidOperationException e) when(local==null && attempt<settings.AutoFixRounds && e.Message.StartsWith("dotnet.exe exit="))
+                    catch(InvalidOperationException e) when(icons==null && local==null && attempt<settings.AutoFixRounds && e.Message.StartsWith("dotnet.exe exit="))
                     {
                         string log=CodexPrompt.Diagnostics(game,e.Message,generated);
                         if(log=="")throw;

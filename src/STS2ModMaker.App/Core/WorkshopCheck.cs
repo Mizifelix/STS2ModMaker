@@ -21,6 +21,8 @@ static class WorkshopCheck
             StudioPatchTests.Run();
             log.WriteLine("PASS merge, undo, conflict and schema checks");
             var source=AncientPlay.Create();
+            RelicIconTests.Run(source);
+            log.WriteLine("PASS project scope, 27 relic icons, confirmation, selection, copy and undo");
             var saved=Encode(source);
             var relic=source.Items.Single(i=>i.Zh=="星空球");
             var turn=new StudioTurn("","改名为星轨仪","direct","ancients",new("relic",relic.Id),[],false,"","running","",[]);

@@ -15,6 +15,7 @@ sealed record AiProfile
     public string CodexPath {get;init;}="";
     public string BaseUrl {get;init;}="";
     public string Model {get;init;}="";
+    public string ImageModel {get;init;}="";
     public string ReasoningEffort {get;init;}="none";
     public bool FastMode {get;init;}
     public bool Stream {get;init;}=true;
@@ -105,6 +106,7 @@ sealed record AiProfile
         var draft=input.Deserialize<AiProfile>(Json)!;
         var item=draft with {
             Id=prior?.Id??Guid.NewGuid().ToString("N"),Name=draft.Name.Trim(),Model=draft.Model.Trim(),
+            ImageModel=draft.OpenAI?draft.ImageModel.Trim():"",
             ApiKeyProtected="",ExtraHeadersProtected="",CodexPath=draft.Cli?draft.CodexPath.Trim():"",
             BaseUrl=draft.Cli?"":Url(draft.BaseUrl,false),
             ProxyUrl=draft.Cli||string.IsNullOrWhiteSpace(draft.ProxyUrl)?"":Url(draft.ProxyUrl,true)
@@ -137,8 +139,11 @@ sealed record AiProfile
         if(Name.Length is <1 or >60 || Name.Any(char.IsControl))throw new ArgumentException("请填写 1–60 字符的方案名。");
         if(Protocol is not ("codex-cli" or "openai-chat" or "openai-responses" or "anthropic" or "gemini"))
             throw new ArgumentException("未知的 AI 协议。");
-        if((Model.Length>0||requireModel&&!Cli)&&!Regex.IsMatch(Model,@"\A[A-Za-z0-9][A-Za-z0-9._/+:@-]{0,199}\z"))
+        const string modelId=@"\A[A-Za-z0-9][A-Za-z0-9._/+:@-]{0,199}\z";
+        if((Model.Length>0||requireModel&&!Cli)&&!Regex.IsMatch(Model,modelId))
             throw new ArgumentException("请填写有效模型 ID。");
+        if(ImageModel.Length>0&&(!OpenAI||!Regex.IsMatch(ImageModel,modelId)))
+            throw new ArgumentException("请填写有效的图像模型 ID，或留空关闭生图。");
         if(!CodexSettings.Efforts.Contains(ReasoningEffort))throw new ArgumentException("思考档位无效。");
         if(Cli)
         {

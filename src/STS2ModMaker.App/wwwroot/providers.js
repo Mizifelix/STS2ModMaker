@@ -22,7 +22,8 @@ const aiPresets=[
  ['ollama','本地 Ollama','openai-chat','http://127.0.0.1:11434/v1',''],
  ['custom','自定义中转站','openai-chat','','']
 ];
-const aiReasoning=protocol=>['codex-cli','openai-chat','openai-responses'].includes(protocol);
+const aiOpenAI=protocol=>['openai-chat','openai-responses'].includes(protocol);
+const aiReasoning=protocol=>protocol==='codex-cli'||aiOpenAI(protocol);
 const aiModelName=p=>p.model||'CLI 默认模型';
 function providerPanel(root,call,options,saved){
  let config,item,version=0,clearKey=false,clearHeaders=false;
@@ -104,6 +105,7 @@ function providerPanel(root,call,options,saved){
    ${isCli&&!advanced?`<details class="cfgMore both"><summary>本机程序与模型 · 自动定位</summary><div class="cfgGrid">${label('本机程序位置',field('path',p.codexPath,'本机助手程序'),'both')+label('模型名称',modelField,'both')}</div></details>`:
     (isCli?label('本机程序位置',field('path',p.codexPath,'codex.exe 或 codex.cmd'),'both'):
       label('接口地址',field('base',p.baseUrl,'https://…/v1'))+label('访问密钥',keyField))+label('模型名称',modelField,'both')}
+   ${aiOpenAI(p.protocol)?label('图像模型 ID · 可选（留空不生图，调用可能单独计费）',field('imageModel',p.imageModel??'','需支持 /images/generations 返回 PNG · b64_json'),'both'):''}
    ${isCli?effort+label('空闲超时 · 秒（1–3600）',field('timeout',p.timeoutSeconds,'300','number'))+
       '<small class="both">有新进展自动续时；每轮最多等待空闲时长的 4 倍，最长 1 小时。可随时停止。</small>':`<div class="cfgRange both">
     ${aiReasoning(p.protocol)?effort:claude?label('思考预算',field('budget',p.thinkingBudget,'关闭','number')):''}
@@ -125,6 +127,7 @@ function providerPanel(root,call,options,saved){
   $('#cfg-protocol').onchange=e=>{
    const proto=e.target.value,local=config.profiles.find(pr=>pr.id==='local');
    edit({...item,protocol:proto,name:val('name'),model:proto==='codex-cli'?'':val('model'),baseUrl:$('#cfg-base')?val('base'):'',codexPath:local.codexPath,
+    imageModel:aiOpenAI(p.protocol)&&aiOpenAI(proto)?val('imageModel'):'',
     stream:true,strictJson:true,fastMode:false,reasoningEffort:proto==='codex-cli'?'low':'none',timeoutSeconds:proto==='codex-cli'?300:isCli?120:num('timeout')??120});
    if(item.hasApiKey||item.hasExtraHeaders)notice('更换协议后请重新填写或清除凭据。')
   };
@@ -138,6 +141,7 @@ function providerPanel(root,call,options,saved){
   const protocol=val('protocol');
   const data={id:item.id,name:!advanced&&item.id==='local'&&item.name==='本机 Codex CLI'&&val('name')==='本机助手'?item.name:val('name'),protocol,model:val('model'),reasoningEffort:aiReasoning(protocol)?val('effort'):'none',fastMode:!!$('#cfg-fastMode')?.checked};
   return protocol==='codex-cli'?{...data,codexPath:val('path'),timeoutSeconds:num('timeout')??300}:{...data,baseUrl:val('base'),apiKey:val('key'),clearApiKey:clearKey,
+   imageModel:aiOpenAI(protocol)?val('imageModel'):'',
    proxyUrl:val('proxy'),extraHeaders:val('headers'),clearExtraHeaders:clearHeaders,stream:!!$('#cfg-stream')?.checked,strictJson:!!$('#cfg-strict')?.checked,
    temperature:num('temp'),maxTokens:num('tokens'),timeoutSeconds:num('timeout')??120,thinkingBudget:protocol==='anthropic'?num('budget'):null}
  }

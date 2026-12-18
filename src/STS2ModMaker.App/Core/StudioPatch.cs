@@ -87,6 +87,10 @@ static class StudioPatch
             var (kind,id)=group.Key;
             if(group.Count()>1 && (group.Any(e=>e.Field is "$add" or "$delete") || group.DistinctBy(e=>e.Field).Count()!=group.Count()))
                 throw new ArgumentException($"请勿重复修改同一字段或混用新增、删除与编辑：{kind}/{id}。");
+            if(kind=="relic" && originals.TryGetValue(group.Key,out var original) && live.TryGetValue(group.Key,out var currentItem) &&
+               group.Any(e=>e.Field is "art" or "png") &&
+               (!JsonNode.DeepEquals(original["art"],currentItem["art"]) || !JsonNode.DeepEquals(original["png"],currentItem["png"])))
+                throw new InvalidOperationException($"修改冲突：{id} 的图标已被其他任务更换，本轮未覆盖。");
             foreach(var e in group)
             {
                 string field=e.Field,path=$"{kind}/{id}.{field}";

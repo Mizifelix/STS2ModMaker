@@ -8,6 +8,7 @@ window.taskDesk=(()=>{
   ['chat','讨论平衡','根据当前工程分析这张牌的费用、升级收益和搭配，只讨论，不修改。'],
   ['instant','改当前卡牌 · 0 token','把这张牌改为2费，升级后1费'],
   ['instant','批量造物 · 0 token','新增卡 霜斩 1费 造成8点伤害 获得4点格挡 抽1张牌\n新增事件 雨巷 获得30金币或离开'],
+  ['review','批量绘制遗物图标','请为全部遗物分别生成原创图标，按名称和效果设计，透明背景，统一手绘风格。'],
   ['review','写共用框架','新增共用框架 CombatRules，封装一个按层数计算格挡的纯函数，给出卡牌调用示例。']
  ];
  const drafts=new Map(),autos=new Set();
@@ -55,7 +56,7 @@ window.taskDesk=(()=>{
   $('#taskDeleteLabel').hidden=['instant','chat','ancient'].includes(mode.value);
   if($('#taskDeleteLabel').hidden)remove.checked=false;
   refreshMedia();
-  const title=pin?'锁定 · '+(pinned()?.zh||'对象已移除'):only.checked?'限定 '+count+' 项':!ref?'全工程 · '+p.name:ref.kind==='framework'?frameworkFile(ref.id):labels[ref.kind]+' · '+(current().zh||ref.id);
+  const title=pin?'锁定 · '+(pinned()?.zh||'对象已移除'):only.checked?'限定 '+count+' 项':!ref?'全工程 · '+p.name:'全工程 · '+(ref.kind==='framework'?frameworkFile(ref.id):labels[ref.kind]+' · '+(current().zh||ref.id));
   $('#taskContext').textContent=title;
   $('#taskContext').title=pin?'点击解除本栏的先古目标':title+(only.checked?'':' · 当前焦点作为上下文，允许跨条目协作');
   const task=row(),running=task?.state==='running',pending=task?.state==='pending';
@@ -97,15 +98,21 @@ window.taskDesk=(()=>{
     return '<div class="row">'+(e.field!=='$delete'&&t.state==='applied'?button('jump:'+n+':'+i,label):'<small>'+H(label)+'</small>')+'</div>'+
            (e.field==='$delete'?'':(pending&&before!==undefined?'<small>当前</small><pre>'+show(before)+'</pre><small>建议</small>':'')+'<pre>'+show(val)+'</pre>')
    }).join('');
+   const preview=pending&&t.edits.some(e=>e.kind==='relic'&&e.field==='png')?'<div class="iconPreview" data-icons="'+H(t.key)+'"></div>':'';
    const acts=pending?button('apply:'+n,'应用到画面','thin primary')+button('discard:'+n,'放弃') :
      t.state==='applied'?button('undo:'+n,'撤销本轮')+button('jump:'+n+':0','查看改动') :
      ['failed','stopped','discarded'].includes(t.state)?button('retry:'+n,'取回需求'):'';
    return '<article class="aiMessage user"><div class="reply"><p>'+H(t.text)+'</p></div></article>'+
-    '<article class="aiMessage '+t.state+'"><b class="speaker">'+(t.local?'本地':'Codex')+'</b><div class="reply"><p>'+H(reply)+'</p>'+
+    '<article class="aiMessage '+t.state+'"><b class="speaker">'+(t.local?'本地':'Codex')+'</b><div class="reply"><p>'+H(reply)+'</p>'+preview+
     (detail?'<details><summary>'+t.edits.length+' 处变更 · 查看内容</summary>'+detail+'</details>':'')+
     '<div class="aiActions"><span class="'+t.state+'">'+stateLabel[t.state]+'</span><small>'+H(meta)+'</small>'+acts+'</div></div></article>'
   }).join('');
-  flow.innerHTML=html;flow.dataset.rendered=stamp;flow.scrollTop=flow.scrollHeight
+  flow.innerHTML=html;flow.dataset.rendered=stamp;flow.scrollTop=flow.scrollHeight;
+  const tray=flow.querySelector('[data-icons]');
+  if(tray)call('iconPreview',{turn:tray.dataset.icons}).then(icons=>{
+   if(!tray.isConnected)return;
+   tray.innerHTML=icons.map(i=>'<figure><img src="data:image/png;base64,'+H(i.png)+'" alt="'+H(i.name)+'"><figcaption>'+H(i.name)+'</figcaption></figure>').join('')
+  }).catch(e=>{if(tray.isConnected)report(e)})
  }
  function draw(){
   list.innerHTML=(!thread?'<button aria-pressed="true" data-task="new"><strong>新任务</strong><small>准备就绪</small></button>':'')+
@@ -211,7 +218,9 @@ window.taskDesk=(()=>{
   try{
    if(m!=='chat'&&(dirty||activeProject!==id)&&!await save())return;
    if(bound!==id||p.id!==id||thread!==task||m==='chat'&&project!==p)return;
-   const res=await call('send',{images,thread:fork?'':task,reference:reference?.full||'',text,mode:m,page:view,focus:f,selected,project:p,allowDelete:allowed});
+   const iconTicket=!images.length&&['direct','review'].includes(m)?await window.workshopAI.confirmIcons(id,text,f,selected):'';
+   if(iconTicket===null||bound!==id||p.id!==id||thread!==task||m!=='chat'&&dirty)return;
+   const res=await call('send',{images,iconTicket,thread:fork?'':task,reference:reference?.full||'',text,mode:m,page:view,focus:f,selected,project:p,allowDelete:allowed});
    if(bound!==id||p.id!==id)return;
    drafts.delete(key());
    if(fork){work[lane].focus=f;lane=nextLane()}

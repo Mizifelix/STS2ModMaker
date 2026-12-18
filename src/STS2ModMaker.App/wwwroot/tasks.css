@@ -65,3 +65,8 @@
 @container dock (width < 1200px){#taskModel{max-width:125px}.taskBar{gap:5px}.taskBar button{font-size:12px;padding-inline:6px}#taskBrand{display:none}}
 @container dock (width < 1000px){.taskOptions,.taskBar{gap:6px}#taskModel{max-width:170px}}
 @container dock (height < 340px){#assistant.taskView[data-expanded=true] .taskOptions{margin-bottom:2px}.taskComposer{padding-block:3px}}
+
+#taskFlow .iconPreview{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;margin:8px 0;max-height:280px;overflow:auto}
+#taskFlow .iconPreview figure{margin:0;padding:6px;background:#151b2a;border:1px solid #454762;border-radius:9px;text-align:center}
+#taskFlow .iconPreview img{width:68px;height:68px;object-fit:contain}
+#taskFlow .iconPreview figcaption{font-size:12px;overflow-wrap:anywhere;color:#e6e2fc}

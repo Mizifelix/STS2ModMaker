@@ -9,7 +9,7 @@ namespace Maker.Core;
 record AiProbe(bool Ok,long LatencyMs,string Label,string Detail);
 
 // A job owns one immutable profile, including throughout compiler repair. No shared default headers.
-sealed class HttpProvider(AiProfile profile) : ICodexClient
+sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
 {
     const string Chat="openai-chat",Responses="openai-responses",Claude="anthropic",Gemini="gemini";
     const string TinyPrompt="Reply with the JSON object {\"reply\":\"ok\"} only.";
@@ -18,7 +18,7 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient
     readonly Dictionary<string,string> headers=profile.Headers();
     string Protocol=>profile.Protocol;
 
-    string Endpoint(bool models)
+    string Endpoint(bool models,bool image)
     {
         string root=profile.BaseUrl.TrimEnd('/');
         string Version(string suffix)
@@ -31,6 +31,7 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient
             _ when new Uri(root).AbsolutePath=="/"=>root+"/v1", _=>root
         };
         if(models)return root+"/models";
+        if(image)return root+"/images/generations";
         return root+(Protocol switch{
             Chat=>"/chat/completions",Responses=>"/responses",Claude=>"/messages",
             Gemini=>"/models/"+Uri.EscapeDataString(profile.Model.StartsWith("models/")?profile.Model[7..]:profile.Model)+":generateContent",
@@ -38,9 +39,9 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient
         });
     }
 
-    HttpRequestMessage Request(JsonObject? body)
+    HttpRequestMessage Request(JsonObject? body,bool image=false)
     {
-        var request=new HttpRequestMessage(body==null?HttpMethod.Get:HttpMethod.Post,Endpoint(body==null)){
+        var request=new HttpRequestMessage(body==null?HttpMethod.Get:HttpMethod.Post,Endpoint(body==null,image)){
             Version=HttpVersion.Version20,VersionPolicy=HttpVersionPolicy.RequestVersionOrLower};
         var h=request.Headers;
         if(key!="")
@@ -262,6 +263,29 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient
             if(string.IsNullOrWhiteSpace(output))throw new InvalidDataException("模型没有返回文字内容，请检查模型名、输出上限或切换非流式。");
             return CheckResponse(output);
         }
+    }
+
+    public Task<string> GeneratePng(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token)
+    {
+        if(!profile.OpenAI||string.IsNullOrWhiteSpace(profile.ImageModel))
+            throw new InvalidOperationException("请在通用对话或通用响应方案中填写图像模型 ID。");
+        var body=new JsonObject{
+            ["model"]=profile.ImageModel,["prompt"]=prompt,["size"]="1024x1024",["n"]=1,["output_format"]="png"
+        };
+        if(profile.ImageModel.StartsWith("gpt-image-1",StringComparison.Ordinal) ||
+            profile.ImageModel.StartsWith("gpt-image-2.5-",StringComparison.Ordinal) ||
+            profile.ImageModel.StartsWith("gpt-image-2.6-",StringComparison.Ordinal))body["background"]="transparent";
+        activity("正在通过 "+profile.Name+" 生成图标…");
+        return Send(async(http,ct)=>{
+            using var request=Request(body,image:true);
+            using var response=await http.SendAsync(request,ct);
+            if(!response.IsSuccessStatusCode)throw StatusError(response.StatusCode);
+            var root=JsonNode.Parse(await response.Content.ReadAsStringAsync(ct));
+            if(root?["error"]!=null || root?["data"] is not JsonArray {Count:1} data ||
+                Str(data[0]?["b64_json"]) is not {Length:>0} png)
+                throw new InvalidDataException("图像接口未返回单张 PNG 的 b64_json，不会下载外部链接。");
+            return CheckResponse(png);
+        },token);
     }
 
     public async Task<CodexReply> Ask(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token)

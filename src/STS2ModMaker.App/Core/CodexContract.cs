@@ -17,14 +17,14 @@ static class CodexContract
     };
     static readonly string common="!id zh en customUsings customExtraMembers changeSummary";
     const string logic=" preConditionSummary preConditionMode preConditionExpr preCode postConditionSummary postCode";
-    // !required, #integer, %decimal, ?boolean, []list, :definition. No artist data field exists on the wire.
+    // !required, #integer, %decimal, ?boolean, []list, :definition. Relic png is a symbolic reference only, never image bytes.
     static readonly Dictionary<string,string> Shapes=new()
     {
         ["root"]="!reply modMetaPatch:meta upsertCards:card[] upsertPowers:sharedPower[] upsertRelics:relic[] upsertEvents:event[] upsertPotions:potion[] upsertCharacters:character[] upsertMonsters:monster[] upsertEncounters:encounter[] deleteItems:target[] focusTarget:target",
         ["meta"]="name author version description ?affectsGameplay minGameVersion dependencies",
         ["target"]="!kind !id",
         ["card"]=common+logic+" desc descEn pool rarity type target #cost #costUp #upgradedCost keywords[] vars:variable[] effects:effect[] art ?replaceArt customOnPlayCode customOnUpgradeCode customPower:power",
-        ["relic"]=common+logic+" desc descEn flavor flavorEn pool rarity hook ?counter vars:variable[] effects:effect[] art ?replaceArt customHookCode customPower:power",
+        ["relic"]=common+logic+" desc descEn flavor flavorEn pool rarity hook ?counter vars:variable[] effects:effect[] art png ?replaceArt customHookCode customPower:power",
         ["potion"]=common+logic+" desc descEn pool rarity usage target vars:variable[] effects:effect[] art ?replaceArt customOnUseCode",
         ["character"]=common+" desc descEn title titleEn #startingHp #startingGold #maxEnergy #baseOrbSlots templateCharacter startingDeck[] startingRelics[] poolColor art ?replaceArt",
         ["variable"]="!name %amount %up",
@@ -226,6 +226,7 @@ static class CodexContract
         }
         if((before.PostCode,before.PostConditionSummary)!=(after.PostCode,after.PostConditionSummary))
             parts.Add(after.PostConditionSummary==""?"后置调整":"后置："+after.PostConditionSummary);
+        if(before.Png!=after.Png || before.Art!=after.Art)parts.Add("图标");
         if(before.Cost!=after.Cost)parts.Add($"费用 {before.Cost}→{after.Cost}");
         if(Encode(before.Effects)!=Encode(after.Effects))parts.Add("效果积木");
         if(Encode(before.Vars)!=Encode(after.Vars))parts.Add("动态变量");
@@ -323,7 +324,22 @@ static class CodexContract
                 if(item.Kind!=kind||item.Id!=id)throw Bad("类型或 ID 大小写冲突："+id);
                 if(repairScope!=null && (index<0||!repairScope.Contains(new(kind,id))))throw Bad("修复范围外的条目 "+id);
                 if(selected!=null && index>=0 && !selected.Contains(new(kind,id)))throw Bad("未勾选的条目："+id);
-                bool explicitArt=selected==null && patch["replaceArt"]?.GetValue<bool>()==true;
+                bool replace=patch["replaceArt"]?.GetValue<bool>()==true;
+                bool explicitArt=selected==null && replace;
+                bool icon=kind=="relic" && (patch.ContainsKey("png") || index>=0 && replace && patch.ContainsKey("art"));
+                if(icon)
+                {
+                    if(repairScope!=null || index<0 || request==null || patch.ContainsKey("png") && patch.ContainsKey("art"))
+                        throw Bad("本轮只能对已有遗物指定一种图标来源。");
+                    string field=patch.ContainsKey("png")?"png":"art";
+                    string value=patch[field]!.GetValue<string>();
+                    patch.Remove(field);
+                    foreach(var e in RelicIcons.Reference(original,id,field,value,game,request))
+                        if(e.Field=="art")patch["art"]=Decode<string>(e.Value);
+                        else patch["png"]=e.LocalValue;
+                    explicitArt=true;
+                }
+                else if(kind=="relic" && index>=0)patch.Remove("art");
                 patch.Remove("replaceArt");
                 string? summary=patch["changeSummary"]?.GetValue<string>().Trim();
                 patch.Remove("changeSummary");
@@ -369,7 +385,7 @@ static class CodexContract
                 }
                 if(System.Text.RegularExpressions.Regex.IsMatch(next.CustomExtraMembers,@"\bclass\s+\w+\s*:\s*[\w.:]*PowerModel\b"))
                     throw Bad("请使用 customPower.members，不能在卡牌或遗物中嵌套 PowerModel");
-                if(next.Png!=item.Png)throw Bad("不允许变更 PNG");
+                if(!icon && next.Png!=item.Png)throw Bad("请在换图时指定有效的遗物图片来源。");
                 if(patch.ContainsKey("art") && !(kind switch{
                     "card"=>game.Cards,"relic"=>game.Relics,"monster"=>game.Scenes,"event"=>game.Events,"potion"=>game.Potions,"character"=>game.Characters,_=>Array.Empty<string>()
                 }).Contains(next.Art))throw Bad("资源不在原版索引："+next.Art);

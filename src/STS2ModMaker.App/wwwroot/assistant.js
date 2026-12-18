@@ -8,12 +8,23 @@ window.workshopAI=(()=>{
  let probe=0,checking=false,catalog,switching=false;
  const usable=()=>connected||!!settings&&settings.protocol!=='codex-cli'&&(settings.hasApiKey||['127.0.0.1','localhost','[::1]'].includes(new URL(settings.baseUrl).hostname));
  const picker=$('#aiProfile');
+ async function confirmIcons(id,text,focus,selected,all=false){
+  if(!/图标|配图|图案|换图|改图|生图|图片|画图|贴图|icon|绘制|重绘/i.test(text))return '';
+  const {plan}=await call('iconPlan',{id,text,focus:focus||null,selected,all});
+  if(!plan)return '';
+  const n=plan.names.length,names=plan.names.slice(0,30).join('、')+(n>30?'…':'');
+  return confirm('生成 '+n+' 张遗物图标？\n\n'+names+'\n\n方案：'+plan.provider+
+    '\n将把要求和每件遗物的名称、效果分别交给生图服务，不发送原图或代码。'+
+    '\n仅替换图标（已有自定义图 '+plan.existing+' 件），不修改机制。'+
+    '\n预计调用 '+n+' 次，可能消耗额度或单独计费。整批成功后才提交，停止或失败也可能产生费用。')?plan.ticket:null
+ }
  const eventRequest=text=>/^(?:新增|新建|添加|创建|制作)(?:一个)?事件/.test(text.trim());
  const timedOut=m=>m.failed&&/超时|CLI\s*超过\s*\d+\s*秒/.test(m.text);
  const ideas=[
   ['card','每次打出，伤害 +1','新增变量卡 晶锋 1费 自定义变量 Bonus 基础3 升级+2，造成Bonus点伤害，每次打出伤害+1'],
   ['spark','易伤金光 · 斩杀回能','把勾选的卡牌和遗物统一加上前后置逻辑：攻击牌遇到易伤目标时金光增伤，斩杀后回 1 费抽 1 张。由你自由判断遗物如何配合与平衡。'],
   ['event','赌上生命的三选一事件','在密林加入一个三选一事件，支付生命换取随机遗物、花费金币升级卡牌，或安全离开。请补齐分支、条件和中英文文案。'],
+  ['image','批量绘制遗物图标','请为全部遗物分别生成原创图标，按各自的名称和效果设计，透明背景，统一手绘风格。'],
   ['monster','双阶段敌人与专属遭遇战','设计一个双阶段敌人和配套的精英遭遇战。首回合格挡，随后加权交替攻击和施加虚弱，低于半血后增强连击。']
  ];
  let settings=null,connected=false,offline=false,job=null,locking=false,chat={messages:[]},bound='',timer,sequence=0,problemCount=0;
@@ -27,15 +38,15 @@ window.workshopAI=(()=>{
   let item=target();
   const selected=chosen();
   if(!selected.length&&scopeMode==='selected')scopeMode='active';
-  const modes={active:item?'当前条目 · '+(item.zh||item.id):'当前条目 · 未指定',
-    ...(selected.length?{selected:'批量已选 · '+selected.length+' 项'}:{}),all:'全工程自由判断',none:'不关联条目'};
+  const modes={active:item?'全工程 · 聚焦 '+(item.zh||item.id):'全工程 · 自动关联',
+    ...(selected.length?{selected:'仅限已选 · '+selected.length+' 项'}:{}),all:'全工程 · 逐项分析',none:'不关联条目'};
   const caption=modes[scopeMode];
   if(scope.dataset.key!==JSON.stringify(modes)||scope.value!==scopeMode){
    scope.innerHTML=Object.entries(modes).map(([v,name])=>option(v,name,v===scopeMode)).join('');
    scope.dataset.key=JSON.stringify(modes)
   }
   scope.disabled=running();
-  scope.title=scopeMode==='selected'?selected.map(i=>labels[i.kind]+' · '+(i.zh||i.id)).join('\n'):caption+' · 点击切换范围';
+  scope.title=scopeMode==='selected'?selected.map(i=>labels[i.kind]+' · '+(i.zh||i.id)).join('\n'):caption+' · 当前焦点只用于理解指代，可跨条目修改。删除需单独授权，生图发送前确认。';
   $('#aiTarget').textContent=caption;
   $('.aiLink').dataset.mode=scopeMode;
   $('#aiClearBatch').hidden=scopeMode!=='selected';
@@ -125,7 +136,7 @@ window.workshopAI=(()=>{
   finally{switching=false;controls()}
  };
  function welcome(){
-  const headings=['变量成长卡','批量前后置','分支事件','精英遭遇战'];
+  const headings=['变量成长卡','批量前后置','分支事件','遗物图标','精英遭遇战'];
   return `<div class="aiIntro"><h3>从一个灵感开始</h3><small>点击填入示例，也可以直接描述你的想法</small></div>
    <div class="aiIdeas">${ideas.map(([k,label],n)=>`<button data-ai="idea:${n}">${icon(k)}<div><b>${headings[n]}</b><small>${H(label)}</small></div></button>`).join('')}</div>
    <p class="aiFine">Ctrl+K 聚焦 · Enter 发送 · Shift+Enter 换行</p>`
@@ -341,8 +352,11 @@ window.workshopAI=(()=>{
   try{
    if((dirty||activeProject!==p.id)&&!await save())return;
    if(bound!==p.id){bound=p.id;chat=(await call('chat',{id:bound})).chat}
+   const id=p.id;
+   const iconTicket=await confirmIcons(id,text,active&&{kind:active.kind,id:active.id},selectedItems,mode==='all');
+   if(iconTicket===null||p.id!==id||dirty)return;
    ++sequence;
-   job=await call('start',{id:p.id,text,scopeMode:mode,selectedItems,gptAutonomy:settings.gptAutonomy,retryEffort:retry?.effort,active:active?{id:active.id,kind:active.kind}:null,allowDelete:$('#aiDelete').checked});
+   job=await call('start',{id,text,iconTicket,scopeMode:mode,selectedItems,gptAutonomy:settings.gptAutonomy,retryEffort:retry?.effort,active:active?{id:active.id,kind:active.kind}:null,allowDelete:$('#aiDelete').checked});
    $('#aiDelete').checked=false;if(!retry){draft.value='';sizeDraft()}chat.messages.push({role:'user',text});
    messages();watch()
   }finally{locking=false;controls()}
@@ -455,5 +469,5 @@ window.workshopAI=(()=>{
   if(catalog){useCatalog(catalog);drawConnection()}
   fitDock();messages();setContext()
  }
- return {sync,modeChanged,openDock,get running(){return running()||!!window.taskDesk?.committing},get errors(){return problemCount}}
+ return {sync,modeChanged,openDock,confirmIcons,get running(){return running()||!!window.taskDesk?.committing},get errors(){return problemCount}}
 })();
