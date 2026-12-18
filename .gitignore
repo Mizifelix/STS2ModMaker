@@ -1,0 +1,43 @@
+# Workbench data and derived game content (never commit these)
+cache/
+projects/
+generated/
+exports/
+backups/
+dist/
+mods/
+game.path
+*.save
+*.pck
+*.ctex
+*.godot
+*.dmp
+*.log
+*.patch
+# Local settings / credentials
+.env*
+*.local
+*.user
+*.suo
+*.pfx
+*.pem
+*.key
+*.token
+*settings.json
+**/.codex/
+.vs/
+.vscode/
+.idea/
+# Build and package outputs
+bin/
+obj/
+packages/
+artifacts/
+*.exe
+*.dll
+*.pdb
+*.nupkg
+*.zip
+spire.ico
+*.lnk
+Thumbs.db

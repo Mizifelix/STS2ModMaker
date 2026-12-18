@@ -1,0 +1,90 @@
+/* Embedded in the desktop workbench. The live strip has its own row, outside the editor scroll area. */
+#workspace{grid-template-rows:auto minmax(0,1fr) auto}
+#workspace>main{grid-row:2}
+#workspace>#assistant:not(.composerWriting){grid-row:3}
+#liveBar{grid-area:1/2;min-width:0;border-bottom:1px solid #33495b;max-height:26vh;overflow:auto;background:#112131}
+#liveBar[hidden],#liveSync[hidden]{display:none}
+#liveSync{color:#89ddc7;font:inherit;min-height:0;height:20px;padding:0 7px;margin-right:12px;background:#163335;border:none}
+#liveSync[data-issue=true]{color:#ffd39b;background:#50382f;max-width:40vw;overflow:hidden}
+footer #status{flex:1}
+#liveBar,#liveStage{--jade:#8ce6d1;--warm:#fed796}
+#liveStage{
+ flex:none;display:grid;grid-template-columns:minmax(220px,38%) minmax(0,1fr);
+ background:linear-gradient(110deg,#131b2c,#172b3c 52%,#142031);
+ border:1px solid #466474;border-radius:16px;overflow:hidden;
+ box-shadow:0 8px 32px #070b162b;min-height:205px
+}
+#liveStage+.wbBanner{order:6}
+#liveStage+.wbBanner .wbSky{opacity:.5}
+.lvScene{padding:0;display:grid;place-items:center;isolation:isolate;position:relative;background:radial-gradient(ellipse,#35596b,#142237);color:#91dbc9;overflow:hidden;border:none;border-radius:0}
+.lvScene:hover{outline:2px solid #82dbc9;outline-offset:-2px}
+.lvScene img{position:absolute;pointer-events:none}
+.lvScene>.lvBg{width:100%;height:100%;inset:0;object-fit:cover}
+.lvScene>.lvActor{width:72%;height:70%;left:14%;top:3%;object-fit:contain}
+.lvScene>svg{height:45%;width:auto}
+.lvScene>span{position:absolute;bottom:0;left:0;width:100%;padding:36px 16px 14px;background:linear-gradient(transparent,#070e1ee6);color:#fff2cd;font-size:17px;letter-spacing:1px;font-weight:650;text-align:left;overflow:hidden;text-overflow:ellipsis}
+.lvDetail{display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:clamp(14px,1.6cqw,23px);min-width:0}
+.lvTabs,.lvActions,.lvRow,.lvSmall,.lvDialogHead,.lvWarn,.lvProgress{display:flex;align-items:center;gap:10px;min-width:0}
+.lvTabs button{border-color:transparent;background:none;color:#aabfd0;padding:5px 9px}
+.lvTabs button[aria-pressed=true]{background:#184044;color:var(--jade);border-color:#386766}
+.lvTabs select{margin-left:auto;width:min(152px,34%);min-width:72px;padding-block:5px}
+.lvEffect{flex:1;min-width:0;display:grid;align-content:center;gap:6px}
+.lvKicker{color:var(--jade);font-size:12px;letter-spacing:.5px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lvIcon,.lvEffect .lvIcon{flex:none;background:#0f1b29;border:1px solid #36485c;border-radius:14px;color:#eed799;width:62px;height:62px;padding:5px;display:grid;place-items:center}
+.lvIcon img,.lvIcon svg{width:100%;height:100%;object-fit:contain;min-width:0;min-height:0}
+.lvText{min-width:0;line-height:1.5}
+.lvText b{font-size:18px;color:var(--warm)}
+.lvText del{display:block;color:#a1b4c4;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:12px}
+.lvText p{white-space:pre-wrap;overflow-wrap:anywhere;color:#e6eff5;margin:2px 0 0;line-height:1.55;font-size:14px}
+.lvActions{flex-wrap:wrap}
+.lvActions button{padding:7px 11px}
+.lvActions .lvDeploy{margin-left:auto;color:#221b0f;font-weight:700;background:linear-gradient(120deg,#ffe3a3,#efc077);border-color:#f6d192}
+.lvActions .lvDeploy:hover{color:#14120c;background:#ffdc88}
+.lvSmall,.lvProgress,.lvWarn{padding:9px clamp(12px,2vw,28px)}
+.lvSmall .lvScene{width:126px;aspect-ratio:16/9;flex:none;border-radius:8px}
+.lvSmall .lvScene span{padding:12px 6px 4px;font-size:12px;text-align:center}
+.lvSmall .lvKicker{font-size:11px}
+.lvSmall .lvEffect{gap:1px}
+.lvSmall .lvIcon{width:45px;height:45px;border-radius:10px}
+.lvSmall .lvText b{font-size:14px}
+.lvSmall .lvText p{font-size:13px;max-height:42px;overflow:auto}
+.lvSmall .lvActions{flex:none}
+.lvWarn,.lvProgress{color:#fae0ac;background:#382f26;line-height:1.5;font-size:13px}
+.lvProgress[data-state=ok]{background:#123638;color:#acf6de}
+.lvProgress[data-state=error]{background:#462828;color:#ffcbc6}
+.lvProgress span,.lvWarn span{flex:1;overflow-wrap:anywhere;user-select:text}
+.lvProgress button,.lvWarn button{padding:4px 9px}
+#taskComposer #taskContext.pinned{cursor:pointer;color:#a3ebd3}
+#taskContext.pinned:after{content:' ×';color:#91bfb6}
+#taskMedia{height:32px;gap:4px;flex:none;border-color:#406975;color:var(--mint);background:#152c39}
+#taskMedia img{width:23px;height:23px;object-fit:contain;border-radius:3px}
+#taskMediaBox{width:min(610px,93vw);padding:22px;border:1px solid #466579;border-radius:16px;color:#e9f4ff;background:#14202f;box-shadow:0 18px 68px #0008}
+#taskMediaBox::backdrop{background:#080e1cb3}
+.lvDialogHead{justify-content:space-between;margin:0 0 14px}
+.lvDialogHead:last-child{margin:12px 0 0}
+.lvDialogHead h2{margin:0}
+#tmGift{flex:1}
+.lvSlots{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:10px}
+.lvSlot{position:relative}
+.lvSlot [data-slot]{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;min-height:150px;width:100%;border:1px dashed #567686;background:#0e1a29}
+.lvSlot [data-slot]:hover{border-color:#8ce6d1}
+.lvSlot [data-slot] img{height:72px;width:100%;object-fit:contain}
+.lvSlot [data-slot] svg{width:34px;height:34px;color:#85bfcd}
+.lvSlot [data-clear]{position:absolute;top:5px;right:5px;border-radius:50%;padding:3px 8px}
+#taskMediaBox p,#tmHint{color:#b5cadc;font-size:13px;line-height:1.6}
+@container work (width < 1020px){
+ #liveStage{grid-template-columns:32% minmax(0,1fr)}
+ .lvTabs,.lvActions{gap:4px}
+ .lvTabs button,.lvActions button{font-size:12px;padding:6px}
+}
+@container dock (width < 1140px){
+ #taskComposer .composerKeys,#taskComposer #taskNote{display:none}
+ #taskComposer .taskOptions{gap:6px}
+ #taskComposer #taskContext{max-width:16%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
+@media(max-height:810px){
+ .lvSmall{padding-block:4px}
+ .lvSmall .lvScene{width:96px}
+ .lvSmall .lvText p{max-height:24px}
+ .lvSmall .lvText del{display:none}
+}

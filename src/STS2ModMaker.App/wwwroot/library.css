@@ -1,0 +1,50 @@
+body[data-page=library] main{overflow-y:auto}
+.library{grid-template-columns:minmax(238px,0.78fr) minmax(0,1.45fr);min-height:264px}
+.library .libCount [hidden]{display:none}
+.library .libCount{min-height:31px;margin:3px 0}
+.library .libCount button[hidden]{display:none}
+.libFilters{margin-top:8px}
+.libFilters select{flex:1;padding:6px 8px;font-size:13px}
+#results button{border-radius:9px;padding:9px 12px}
+#results button.on{background:linear-gradient(108deg,#382e22,#242938);border-color:#8e7148}
+#results button>span{min-width:0}
+#results .path,#results small{display:block;margin-top:2px}
+#results .libTags{color:#8fcabe}
+#results .libTags:empty{display:none}
+#reference{container:reference / inline-size}
+.refEmpty{margin:auto;max-width:88%;text-align:center;color:var(--muted);font-size:13px}
+.refEmpty svg{width:30px;height:30px;color:var(--gold);margin-bottom:6px}
+.refEmpty h2{margin-bottom:7px;color:#d6deeb}
+#refHead{border:0;padding:6px 12px;height:auto;min-height:44px}
+#refHead .refAsk{color:#dfd0f6;background:#332a49;border-color:#635080}
+.refViews{padding:0 12px 7px;border-bottom:1px solid var(--line)}
+.refViews button[aria-pressed=true]{background:#263641;color:#98e1cd}
+#refBody{flex:1;overflow:hidden}
+#original[data-view=info]:has(.refInfo),#original[data-view=structure]{white-space:normal;font:14px/1.6 "Microsoft YaHei UI",sans-serif}
+#original .refInfo{padding:4px 6px}
+.refInfo>.row:first-child{color:var(--muted);font-size:13px}
+.refInfo h2{margin-top:7px;color:var(--gold);font-size:21px}
+.refInfo p:not(.path){margin-top:12px}
+.refInfo .art{height:150px;margin:12px 0;text-align:center}
+.refInfo .art :is(img,canvas){object-fit:contain}
+.refActs{padding:12px 0 7px}
+.refTag{font-size:12px;color:#9ddaca;background:#183137;border-radius:5px;padding:3px 9px}
+.refPage{margin-bottom:8px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#151f2c}
+.refPage b{color:var(--gold)}
+.refPage .row{padding-top:4px;font-size:13px}
+.refPage strong{color:var(--mint);font-weight:500}
+.refFind{padding:6px 12px;border-bottom:1px solid var(--line)}
+.refFind input:not([type=checkbox]){padding:5px 8px;font-size:13px}
+.refFind small{white-space:nowrap}
+.refMatch{background:#674c24;outline:1px solid #bf9459}
+@container reference (width < 440px){
+ #refHead button{padding-inline:6px}
+ #refHead button svg,.refViews button svg{display:none}
+ .refViews button{font-size:12px;padding-inline:5px}
+}
+@container work (height < 420px){
+ body[data-page=library] .library .stack .row{margin-block:3px}
+ #refHead{min-height:37px;padding-block:3px}
+ .refViews{padding-bottom:3px}
+ .refFind{padding-block:4px}
+}
