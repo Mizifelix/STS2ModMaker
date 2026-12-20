@@ -96,7 +96,7 @@ sealed class CodexAssistant
         var draft=config.Draft(body);
         draft.Check();
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(closing);
-        limit.CancelAfter(TimeSpan.FromSeconds(45));
+        limit.CancelAfter(TimeSpan.FromSeconds(120));
         var settings=config.Runtime(draft) with {
             OutputSchema="""{"type":"object","properties":{"reply":{"type":"string"}},"required":["reply"],"additionalProperties":false}"""
         };
@@ -110,7 +110,7 @@ sealed class CodexAssistant
         }
         catch(JsonException){return new(false,timer.ElapsedMilliseconds,"格式不匹配","模型有响应，但没有返回指定的 JSON。");}
         catch(OperationCanceledException) when(!closing.IsCancellationRequested)
-        {return new(false,timer.ElapsedMilliseconds,"文字测试超时","等待超过 45 秒，请检查网络或降低思考强度。");}
+        {return new(false,timer.ElapsedMilliseconds,"文字测试超时","等待超过 120 秒，请检查网络或降低思考强度。");}
         catch(Exception e) when(e is ArgumentException or TimeoutException or InvalidOperationException or InvalidDataException)
         {return new(false,timer.ElapsedMilliseconds,"文字实测失败",Summary(e));}
     }

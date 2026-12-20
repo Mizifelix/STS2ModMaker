@@ -65,6 +65,8 @@ sealed partial class CodexCli
     internal static string? FailureHint(string detail)
     {
         bool Has(string s)=>detail.Contains(s,StringComparison.OrdinalIgnoreCase);
+        if(Has("Code Mode is unavailable")||Has("code-mode host is disabled")||Has("codex-code-mode-host"))
+            return "Code Mode 宿主不可用。请更新所选的 Codex CLI，确认已安装 codex-code-mode-host.exe，再按当前设置重试。无需更换模型。";
         if(Has("authentication required")||Has("not logged")||Has("unauthorized")||Has("invalid_grant")||Has("401 Unauthorized"))return LoginHint;
         if(Has("insufficient_quota")||Has("usage_limit_reached")||Has("usage limit")||Has("quota exceeded"))return "模型额度已用完，请检查账号额度或等待重置。";
         if(Has("rate_limit")||Has("too many requests")||Has("429 "))return "请求过于频繁，请稍后重试。";

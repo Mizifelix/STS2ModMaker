@@ -167,7 +167,8 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
              "-c","web_search=\"disabled\"","-c","project_doc_max_bytes=0",
              "--disable","view_image","--disable","multi_agent","--disable","hooks","--disable","apps",
              "--disable","goals","--enable","image_generation"}),
-         "--skip-git-repo-check","--ephemeral","--ignore-user-config","--disable","shell_tool","--disable","unified_exec","--disable","shell_snapshot","--disable","plugins","--json","--color","never",
+         "--skip-git-repo-check","--ephemeral","--ignore-user-config","--enable","code_mode_host",
+         "--disable","shell_tool","--disable","unified_exec","--disable","shell_snapshot","--disable","plugins","--json","--color","never",
          "-c","approval_policy=\"never\"",..(s.Model==""?Array.Empty<string>():new[]{"-m",s.Model}),
          ..(s.ReasoningEffort=="none"?Array.Empty<string>():new[]{"-c",$"model_reasoning_effort=\"{s.ReasoningEffort}\""}),
          ..(s.FastMode?new[]{"-c","service_tier=\"fast\"","--enable","fast_mode"}:Array.Empty<string>()),
@@ -261,12 +262,19 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
                     case "item.completed":
                         if(e.TryGetProperty("item",out var item)&&item.ValueKind==JsonValueKind.Object &&
                             item.TryGetProperty("type",out var k)&&k.ValueKind==JsonValueKind.String)
+                        {
+                            if(k.GetString()=="error" && item.TryGetProperty("message",out var detail) && detail.ValueKind==JsonValueKind.String)
+                            {
+                                problem=detail.GetString()!;
+                                break;
+                            }
                             Progress(k.GetString() switch {
                                 "command_execution"=>"正在查阅本地资料与 API",
                                 "agent_message"=>"正在整理结构化变更",
                                 _=>"正在分析机制与模型依赖"
                             },item.TryGetProperty("id",out var key)?key.ToString():k.GetString()!,
                               kind=="item.updated"?item.GetRawText().GetHashCode():0);
+                        }
                         break;
                     case "turn.completed":
                         if(e.TryGetProperty("usage",out var usage) && usage.ValueKind==JsonValueKind.Object &&
