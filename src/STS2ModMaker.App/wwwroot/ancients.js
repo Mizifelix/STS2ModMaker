@@ -77,6 +77,7 @@ window.ancientHall=(()=>{
    ${cards}
    <div class="ah-bottom">
     ${info?`<details><summary>设计原文</summary><p>${H(o.desc)}</p></details>`:''}
+    <button type="button" data-hall-desk="${H(o.id)}" title="图库与粘贴 · 未加入的遗物和关联卡将一并加入工程">图库</button>
     <button type="button" data-hall-icon="${H(o.id)}" title="${o.installed?'选择 PNG 或拖到本卡，保留其他字段':'换图时将遗物及关联卡加入工程，尚不保存'}">${icon('image')}换图标</button>
     ${o.installed?`<button type="button" data-hall-rename="${H(o.id)}" title="只改显示名，保留脚本和存档 ID">改名</button><button type="button" data-hall-ask="${H(o.id)}" title="在任务栏预填这件遗物，不自动发送">${icon('spark')}聊天改</button>${jump(o.id,'relic','改效果')}`:
       `<button type="button" data-hall-add="${H(o.id)}" title="加入当前工作台并编辑，保存前不写入磁盘">${o.ready?'加入并编辑':'加入草稿'} ＋</button>`}
@@ -358,6 +359,11 @@ window.ancientHall=(()=>{
    if(!b||b.closest('#hallStudio'))return;
    const {hallAct,hallPick,hallJump,hallOriginal,hallIcon,hallAsk,hallAdd,kind}=b.dataset;
    if(b.dataset.hallRename)return rename(b.dataset.hallRename);
+   if(b.dataset.hallDesk){
+    const id=b.dataset.hallDesk;
+    return imageDesk.open({name:'遗物 · '+id,valid:()=>host.isConnected&&!updating&&!locked(),
+     apply:row=>addOrChange(id,imageDesk.asFile(row.png))})
+   }
    if(hallIcon){
     if(updating||locked())return say('请等当前换图、写入或构建完成。');
     file.dataset.id=hallIcon;file.click();return

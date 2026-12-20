@@ -103,7 +103,7 @@ window.taskDesk=(()=>{
      t.state==='applied'?button('undo:'+n,'撤销本轮')+button('jump:'+n+':0','查看改动') :
      ['failed','stopped','discarded'].includes(t.state)?button('retry:'+n,'取回需求'):'';
    return '<article class="aiMessage user"><div class="reply"><p>'+H(t.text)+'</p></div></article>'+
-    '<article class="aiMessage '+t.state+'"><b class="speaker">'+(t.local?'本地':'Codex')+'</b><div class="reply"><p>'+H(reply)+'</p>'+preview+
+    '<article class="aiMessage '+t.state+'"><b class="speaker">'+(t.local?'本地':'Codex')+'</b><div class="reply"><p>'+H(reply)+'</p>'+(pending?imageDesk.swatch(t):'')+preview+
     (detail?'<details><summary>'+t.edits.length+' 处变更 · 查看内容</summary>'+detail+'</details>':'')+
     '<div class="aiActions"><span class="'+t.state+'">'+stateLabel[t.state]+'</span><small>'+H(meta)+'</small>'+acts+'</div></div></article>'
   }).join('');
@@ -205,8 +205,31 @@ window.taskDesk=(()=>{
   prompt.value=saved||'一层：\n\n二层：\n\n三层：\n';
   context();prompt.focus();say(saved?'已恢复分章清单，可编辑后发送预览。':'每层按「名称：机制」逐行粘贴。')
  }
+ async function sendPhoto(a){
+  const project=p,id=p.id,task=thread,input=prompt.value.trim(),m=a.act?'review':'chat';
+  const fork=['pending','running'].includes(row()?.state);
+  const changed=()=>bound!==id||p.id!==id||thread!==task||attachments[0]!==a||prompt.value.trim()!==input;
+  sending=true;fold(true);context();
+  try{
+   const {ticket,destination:d}=await api('codex/visionTarget',{});
+   if(changed()||p!==project)return;
+   if(!confirm('发送单张预览「'+a.label+'」和本次问题给 '+d.name+' / '+d.model+'？\n'+d.endpoint+
+    '\n不带工程和历史。需要支持看图的模型，可能消耗额度。'+(a.act?'\n先保存工程，再预览第'+a.act+'章的开场分页、对话框底色及字色。':'\n只分析，不改工程。')))return;
+   if(a.act&&(dirty||activeProject!==id)&&!await save())return;
+   if(changed()||a.act&&dirty)return;
+   const text=input||'请判断文字是否重叠，给出具体的构图、留白、文字安全区与配色建议。';
+   const res=await call('send',{images:[],vision:{png:a.png,act:a.act,destination:ticket},reference:'',
+    thread:fork?'':task,text,mode:m,page,focus:null,selected:[],project:p,allowDelete:false,localTools:false});
+   if(bound!==id||p.id!==id)return;
+   drafts.delete(key());
+   if(fork)lane=nextLane();work[lane].id=thread=res.thread;work[lane].focus=null;mode.value=m;
+   attachments=[];if(prompt.value.trim()===input)prompt.value='';
+   delete flow.dataset.rendered;await refresh()
+  }finally{sending=false;context();schedule()}
+ }
  async function send(){
   if($('#taskSend').disabled)return;
+  if(attachments[0]?.vision)return sendPhoto(attachments[0]);
   const input=prompt.value.trim();
   if(attachments.length&&(!['instant','direct','review'].includes(mode.value)||only.checked||remove.checked||reference))
    throw Error('带图修改请选择直接修改、极速草稿或先预览，取消勾选项、参考和删除许可。');
@@ -294,7 +317,7 @@ window.taskDesk=(()=>{
  desk.addEventListener('click',e=>{const btn=e.target.closest('[data-task]');if(btn)trigger(btn.dataset.task).catch(report)});
  mode.onchange=only.onchange=context;
  document.addEventListener('keydown',e=>{
-  if(modal.open||media.open||e.isComposing)return;
+  if(modal.open||media.open||$('#imageDesk').open||e.isComposing)return;
   if(e.ctrlKey&&e.key.toLowerCase()==='j'){
    e.preventDefault();fresh().catch(report);return
   }
@@ -321,6 +344,18 @@ window.taskDesk=(()=>{
  media.id='taskMediaBox';document.body.append(media);
  $('#taskMode').insertAdjacentHTML('afterend','<button id="taskMedia" type="button" class="thin" title="本栏添加先古图标、立绘、背景或对话框 PNG"></button>');
  const mediaBtn=$('#taskMedia');
+ const viewBtn=document.createElement('button');
+ viewBtn.id='taskPhoto';viewBtn.type='button';viewBtn.className='thin';viewBtn.textContent='图库 · 看图';
+ viewBtn.title='选图或粘贴 · 聊天看图 / 先古排版配色';
+ mediaBtn.after(viewBtn);
+ viewBtn.onclick=()=>imageDesk.open('chat');
+ function attachPhoto(png,label,act){
+  if(sending||committing||reading||loading||busy)throw Error('正在读写，请稍后附图。');
+  if(attachments.length&&!confirm('用这张看图预览替换本栏已有附图？'))return false;
+  if(!active())enter();
+  pin='';reference=null;attachments=[{vision:true,png,label,act}];
+  fold(true);context();return true
+ }
  const fieldNames=['图标','立绘','背景','对话框'];
  const isGift=i=>i?.kind==='relic'&&/^Ancient[123]_/.test(i.id);
  const preview=a=>'<img alt="'+H(a.label)+'" src="data:image/png;base64,'+H(a.png)+'">';
@@ -328,7 +363,9 @@ window.taskDesk=(()=>{
  let previous=null;
  function refreshMedia(){
   if(previous!==attachments){
-   mediaBtn.innerHTML=attachments.length?attachments.map(preview).join('')+' '+attachments.length+'/4':icon('image')+'素材附图';
+   const photo=attachments[0]?.vision?attachments[0]:null;
+   viewBtn.textContent=photo?'换图':'图库 · 看图';
+   mediaBtn.innerHTML=photo?preview(photo)+(photo.act?' 第'+photo.act+'章排版 ×':' 仅看图 ×'):attachments.length?attachments.map(preview).join('')+' '+attachments.length+'/4':icon('image')+'素材附图';
    previous=attachments
   }
   mediaBtn.disabled=sending||reading;
@@ -405,12 +442,15 @@ window.taskDesk=(()=>{
   };
   drawMedia();media.showModal()
  }
- mediaBtn.onclick=manageMedia;
+ mediaBtn.onclick=()=>{
+  if(!attachments[0]?.vision)return manageMedia();
+  attachments=[];context()
+ };
  function invalidated(){
   delete flow.dataset.rendered;
   if(active()&&!committing)refresh().catch(report)
  }
- return {sync,leave,prefill,forward,reference:refer,artTarget,invalidated,get writing(){return writing},get committing(){return committing},
+ return {attachPhoto,sync,leave,prefill,forward,reference:refer,artTarget,invalidated,get writing(){return writing},get committing(){return committing},
   get sending(){return sending||reading||media.open},
   get hasDraft(){
    return reading||!!attachments.length||!!prompt.value.trim()||[...drafts].some(([id,draft])=>id!==key()&&(draft.text.trim()||draft.attachments.length))

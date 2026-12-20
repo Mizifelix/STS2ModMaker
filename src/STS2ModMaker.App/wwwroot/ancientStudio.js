@@ -146,6 +146,7 @@ window.ancientStudio=(()=>{
        <span class="as-banner"><b id="scenePreviewName"></b><small id="scenePreviewSubtitle"></small></span>
        <span class="as-zoom"></span>
       </button>
+      <details class="imFull" hidden><summary>展开完整文字</summary><div></div></details>
       <div class="as-line-nav" hidden>
        <button type="button" id="scenePrev" aria-label="上一句">‹</button>
        <span id="sceneLineCount"></span>
@@ -186,6 +187,7 @@ window.ancientStudio=(()=>{
         <button type="button" id="sceneBoxFarewell">选后</button>
        </div>
        <label class="as-switch"><input type="checkbox" id="sceneShowAvatar" role="switch"><span>显示对话头像</span></label>
+       <button type="button" id="sceneArrange" title="按当前对话框、背景或立绘建议开场分页与配色，发送前确认">按图排版</button>
        <button type="button" id="sceneBoxReset" title="恢复本章默认样式，移除底图，保留台词、图标和语音">${icon('refresh')}重置样式</button>
       </div>
       <div class="as-box-design">
@@ -200,6 +202,7 @@ window.ancientStudio=(()=>{
     <div id="sceneMotionHost" hidden></div>
    </div></section>`;
   const root=host.firstElementChild,find=s=>root.querySelector(s);
+  find('#sceneArrange').onclick=()=>imageDesk.arrange(scene);
   root.onclick=e=>e.stopPropagation();
   const preview=find('#scenePreview'),toggle=find('#sceneToggle'),replace=find('#sceneReplaceOriginal');
   const volume=find('#sceneVolume'),motion=find('#sceneMotionHost');
@@ -327,6 +330,13 @@ window.ancientStudio=(()=>{
     write(key,value);
     paint();
     say(chapter+label+'已更新，按 Ctrl+S 保存。')
+   }
+   if(read===readPng){
+    const pick=document.createElement('button');
+    pick.type='button';pick.textContent='图库';pick.className='thin';pick.title='选用图片或按 Ctrl+V 粘贴';
+    button.after(pick);
+    imageDesk.bind(pick,{name:chapter+label,valid:()=>root.isConnected&&p===project,
+     apply:row=>upload([imageDesk.asFile(row.png)])})
    }
    button.onclick=()=>input.click();
    input.onchange=()=>{

@@ -201,6 +201,28 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         bool offline=turn.Mode is "instant" or "ancient" || images.Length!=0;
         try
         {
+            if(settings.Vision is {} vision)
+            {
+                Phase("看图排队中");
+                await slots.WaitAsync(token);
+                acquired=true;
+                Phase("正在分析所选图片");
+                var answer=await vision.Ask(project,settings,turn.Text,Phase,token);
+                token.ThrowIfCancellationRequested();
+                final=turn with{Reply=answer.Reply,State="answered",Model=settings.Model};
+                if(answer.Edits.Length!=0)
+                {
+                    var visual=StudioPatch.Apply(project,project,answer.Edits,false);
+                    var delta=StudioPatch.Diff(project,visual);
+                    if(delta.Length!=0)
+                    {
+                        Write(Snapshot(project.Id,turn.Key,"base"),Encode(project));
+                        Write(Snapshot(project.Id,turn.Key,"candidate"),Encode(visual));
+                        final=final with{State="pending",Edits=delta};
+                    }
+                }
+                return;
+            }
             Phase("正在本地解析");
             StudioAnswer? Design()
             {

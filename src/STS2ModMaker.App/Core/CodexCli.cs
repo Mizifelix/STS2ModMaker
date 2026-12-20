@@ -7,6 +7,7 @@ namespace Maker.Core;
 
 sealed record CodexSettings
 {
+    internal ImageReview? Vision {get;init;}
     internal string? OutputSchema {get;init;}
     public string CodexPath { get; init; }="";
     public string Model { get; init; }="";
@@ -159,7 +160,7 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
         return new(false,(lines+error).Contains("not logged",StringComparison.OrdinalIgnoreCase)?LoginHint:$"Codex 登录检查失败（退出码 {code}）。请检查路径或在终端运行 codex login status。");
     }
 
-    internal static string[] Arguments(CodexSettings s,string? schema,string result) =>
+    internal static string[] Arguments(CodexSettings s,string? schema,string result,string? image=null) =>
         ["exec",..(schema!=null?new[]{"-s","read-only","--disable","image_generation"}:new[]{
              // The tool itself saves its output. Do not grant model tools filesystem access,
              // including reading arbitrary paths via imagegen's edit operation.
@@ -172,7 +173,8 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
          "-c","approval_policy=\"never\"",..(s.Model==""?Array.Empty<string>():new[]{"-m",s.Model}),
          ..(s.ReasoningEffort=="none"?Array.Empty<string>():new[]{"-c",$"model_reasoning_effort=\"{s.ReasoningEffort}\""}),
          ..(s.FastMode?new[]{"-c","service_tier=\"fast\"","--enable","fast_mode"}:Array.Empty<string>()),
-         ..(schema==null?Array.Empty<string>():new[]{"--output-schema",schema}),"-o",result,"-"];
+         ..(schema==null?Array.Empty<string>():new[]{"--output-schema",schema}),
+         ..(image==null?Array.Empty<string>():new[]{"--image",image}),"-o",result,"-"];
 
     public async Task<string> GeneratePng(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token)
     {
@@ -218,6 +220,17 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
             schema=Path.Combine(dir,"schema-"+key+".json");
             lock(schemaGate)
                 if(!File.Exists(schema)||File.ReadAllText(schema)!=scoped)Write(schema,scoped);
+        }
+        if(settings.Vision is {} visual)
+        {
+            string file=Path.ChangeExtension(path,".png");
+            try
+            {
+                await File.WriteAllBytesAsync(file,Convert.FromBase64String(visual.Png),token);
+                var imageStart=Local(settings,Arguments(settings,schema,path,image:file));
+                return await Exchange(imageStart,prompt,path,activity,settings.TimeoutSeconds,token);
+            }
+            finally{File.Delete(file);}
         }
         var start=Local(settings,Arguments(settings,schema,path));
         return await Exchange(start,prompt,path,activity,settings.TimeoutSeconds,token);

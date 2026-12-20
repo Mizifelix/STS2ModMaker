@@ -61,6 +61,7 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
     static (string,string) Asset(string path)=>path switch {
         "/" or "/index.html"=>("index.html","text/html"),"/app.js"=>("app.js","text/javascript"),"/providers.js"=>("providers.js","text/javascript"),"/assistant.js"=>("assistant.js","text/javascript"),"/assistant.css"=>("assistant.css","text/css"),
         "/workbench.css"=>("workbench.css","text/css"),"/workbench.js"=>("workbench.js","text/javascript"),
+        "/imageDesk.css"=>("imageDesk.css","text/css"),"/imageDesk.js"=>("imageDesk.js","text/javascript"),
         "/sceneMotion.css"=>("sceneMotion.css","text/css"),"/sceneMotion.js"=>("sceneMotion.js","text/javascript"),
         "/live.css"=>("live.css","text/css"),"/live.js"=>("live.js","text/javascript"),
         "/ancientStudio.css"=>("ancientStudio.css","text/css"),"/ancientStudio.js"=>("ancientStudio.js","text/javascript"),

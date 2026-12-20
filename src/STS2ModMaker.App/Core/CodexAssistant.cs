@@ -153,6 +153,11 @@ sealed class CodexAssistant
     public async Task<object> Route(string route,JsonElement body)
     {
         string Get(string key)=>body.GetProperty(key).GetString()!;
+        if(route=="visionTarget")
+        {
+            var destination=ImageReview.Destination(config.Current);
+            return new{destination,ticket=Encode(destination)};
+        }
         bool Flag(string key)=>body.TryGetProperty(key,out var f)&&f.GetBoolean();
         string Ticket()=>body.TryGetProperty("iconTicket",out var key)?key.GetString()!:"";
         if(route=="iconPlan")
@@ -165,6 +170,13 @@ sealed class CodexAssistant
         if(route.StartsWith("tasks/",StringComparison.Ordinal))
         {
             var snapshot=config;
+            if(route=="tasks/send" && body.TryGetProperty("vision",out var visual) && visual.ValueKind==JsonValueKind.Object)
+            {
+                var active=snapshot.Current;
+                active.Check();
+                var settings=snapshot.Runtime(active) with {Vision=ImageReview.Read(body,active,Provider(active))};
+                return await tasks.Route("send",body,settings,null);
+            }
             if(route=="tasks/ancient")
             {
                 string id=Id(Get("id"));

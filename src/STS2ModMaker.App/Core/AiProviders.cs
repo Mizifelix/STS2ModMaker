@@ -125,12 +125,14 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
             if(profile.Temperature is {} t)config["temperature"]=t;
             if(max.HasValue)config["maxOutputTokens"]=max.Value;
             return new JsonObject{
-                ["contents"]=new JsonArray(new JsonObject{["role"]="user",["parts"]=new JsonArray(new JsonObject{["text"]=prompt})}),
+                ["contents"]=new JsonArray(new JsonObject{["role"]="user",["parts"]=s.Vision?.Content(Protocol,prompt)??new JsonArray(new JsonObject{["text"]=prompt})}),
                 ["generationConfig"]=config
             };
         }
         var body=new JsonObject{["model"]=s.Model,["stream"]=stream};
-        if(Protocol==Responses)body["input"]=prompt;
+        if(s.Vision is {} image)body[Protocol==Responses?"input":"messages"]=new JsonArray(
+            new JsonObject{["role"]="user",["content"]=image.Content(Protocol,prompt)});
+        else if(Protocol==Responses)body["input"]=prompt;
         else body["messages"]=new JsonArray(new JsonObject{["role"]="user",["content"]=prompt});
         if(profile.Temperature is {} temp)body["temperature"]=temp;
         if(max.HasValue)body[Protocol==Responses?"max_output_tokens":"max_tokens"]=max.Value;

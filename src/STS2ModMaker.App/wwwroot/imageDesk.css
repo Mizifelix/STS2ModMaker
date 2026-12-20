@@ -1,0 +1,78 @@
+/* Asset browser inside the native workbench */
+#imageDesk{
+ width:min(1120px,95vw);height:min(750px,92vh);padding:0;overflow:hidden;
+ color:#e6f0ff;background:#101925;border:1px solid #486176;border-radius:17px;
+ box-shadow:0 22px 90px #040810b3;line-height:1.5
+}
+#imageDesk[open]{display:flex;flex-direction:column}
+#imageDesk::backdrop{background:#040b16b8;backdrop-filter:blur(4px)}
+#imageDesk [hidden]{display:none!important}
+#imageDesk :is(header,.imTools){display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#imageDesk header{padding:14px 20px;background:#192536;border-bottom:1px solid #33465b}
+#imageDesk header strong{font-size:19px;letter-spacing:1px;margin-right:10px}
+#imageDesk small,#imageDesk .imTotal{color:#a3bace;font-size:12px}
+#imageDesk button,#taskPhoto{min-height:32px;white-space:normal;line-height:1.35;border-radius:8px}
+#imageDesk button[aria-pressed=true],#taskPhoto{background:#163938;border-color:#508d87;color:#b3f4dd}
+#imageDesk button:focus-visible,#taskPhoto:focus-visible{outline:2px solid #85e5ca;outline-offset:2px}
+#imClose,#imCopy{margin-left:auto}
+.imBody{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr);flex:1;min-height:0}
+#imageDesk :is(.imBrowser,.imReview){display:flex;flex-direction:column;gap:13px;padding:18px;min-width:0;min-height:0}
+#imageDesk .imReview{background:#152131;border-left:1px solid #2c3c50;overflow:auto}
+#imageDesk :is(input,select){width:auto;flex:1;min-width:105px;max-width:100%}
+#imageDesk #imQuery{flex:3}
+#imageDesk .imGrid{
+ display:grid;gap:9px;grid-template-columns:repeat(auto-fill,minmax(116px,1fr));align-content:start;
+ padding:4px;overflow:auto;flex:1;min-height:0;overscroll-behavior:contain
+}
+#imageDesk .imGrid button{min-width:0;display:grid;gap:5px;grid-template-columns:minmax(0,1fr);padding:8px;text-align:left}
+#imageDesk .imGrid :is(b,small){text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#imageDesk .imGrid b{font-size:14px}
+#imageDesk .imGrid small{font-size:11px}
+#imageDesk :is(.imThumb,.imStage){
+ display:grid;place-items:center;overflow:hidden;border-radius:7px;isolation:isolate;
+ background:repeating-conic-gradient(#253141 0 25%,#1c2736 0 50%) 0 0/20px 20px
+}
+#imageDesk .imThumb{height:88px}
+#imageDesk .imStage{min-height:125px;flex:1;grid-template:100%/100%;color:#bbcede;text-align:center}
+#imageDesk .imStage>div{display:grid;place-items:center;grid-template:100%/100%;width:100%;height:100%;overflow:hidden}
+#imageDesk :is(.imStage,.imThumb) :is(img,canvas){width:100%;height:100%;min-height:0;min-width:0;object-fit:contain}
+#imageDesk .imName{font-size:16px;overflow-wrap:anywhere}
+#imageDesk .imStatus{font-size:13px;color:#a5cdd9;overflow-wrap:anywhere}
+#imageDesk .imError{color:#ffaf99}
+#imageDesk .imTools button{overflow-wrap:anywhere;max-width:100%}
+#imageDesk #imApply:not(:disabled){color:#0d2928;background:#8de6cb;border-color:#9aefda;font-weight:bold}
+#imageDesk #imAnalyze:not(:disabled){color:#e2dcff;background:#353156;border-color:#716b9a}
+#ancientStudio .as-layer{flex-wrap:wrap}
+#ancientStudio .as-layer .as-pick{flex:1 1 116px;min-width:0}
+#ancientStudio .as-layer button.thin{padding-inline:7px;margin:2px}
+#ancientStudio .as-label{overflow-wrap:anywhere}
+#assistant .sendRail #taskHint{min-width:0;white-space:normal;overflow-wrap:anywhere}
+#taskPhoto{flex:none}
+@media(max-width:760px){
+ #imageDesk .imBody{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(225px,45%) 1fr;overflow:auto}
+ #imageDesk :is(.imBrowser,.imReview){gap:8px;padding:10px}
+ #imageDesk header{padding:10px;gap:5px}
+ #imageDesk .imThumb{height:56px}
+}
+/* Reserve cost and title areas, then fit at the actual font metrics. */
+#stage .card .title{padding-inline:27px 11px;line-height:32px;height:32px}
+#stage .card :is(.title,.type,.keys){overflow:auto;scrollbar-width:none;text-overflow:clip;min-width:0}
+#stage .card .type{white-space:nowrap}
+#stage .card .keys{max-height:2.6em;line-height:1.3;overflow-wrap:anywhere;flex:none}
+#stage .card .rules{min-height:0;text-wrap:pretty;scrollbar-width:thin}
+#ancientStudio #scenePreviewLine{
+ display:block;-webkit-line-clamp:unset;max-width:100%;min-width:0;text-wrap:pretty;overflow:hidden;
+ -webkit-text-stroke:.03em #0002
+}
+#ancientStudio .as-balloon{max-width:100%;overflow-wrap:anywhere}
+#ancientStudio .as-banner{padding:2% 5%;pointer-events:none}
+#ancientStudio .imFull{
+ display:block;max-width:100%;width:100%;white-space:pre-wrap;overflow-wrap:anywhere;
+ font-size:14px;line-height:1.65;color:#d2e1f5;text-align:left
+}
+#ancientStudio .imFull summary{cursor:pointer;color:#91dbc9;font-size:13px}
+#assistant .imSwatch{margin:10px 0 3px;padding:12px 16px;border-radius:10px;font-size:15px;line-height:1.65;overflow-wrap:anywhere;text-wrap:pretty}
+#assistant .taskOptions{flex-wrap:wrap;row-gap:5px}
+#ancientStudio #sceneArrange{color:#b5f6de;background:#153638;border-color:#46766f}
+#stage .tip :is(h2,p,small),#ancientHall .ah-option :is(h3,p){overflow-wrap:anywhere;text-wrap:pretty}
+#stage .tip .row>div{min-width:0}

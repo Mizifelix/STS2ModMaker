@@ -25,6 +25,7 @@ static class WorkshopCheck
             log.WriteLine("PASS merge, undo, conflict and schema checks");
             var source=AncientPlay.Create();
             DesignTests.Run(log);
+            ImageReviewTests.Run(log);
             RelicIconTests.Run(source);
             log.WriteLine("PASS project scope, 27 relic icons, confirmation, selection, copy and undo");
             var saved=Encode(source);

@@ -176,6 +176,7 @@ function motionForm(i){
  <label class="row"><input data-tune="flip" type="checkbox" ${m.flip?'checked':''}> 左右翻转</label></div>`:'';
  const assetBox=`<div id="artwork" data-motion-drop>
  <input type="file" hidden id="frameInput" accept="${rig?'.png,.atlas,.skel,.res,.tres,.spatlas,.spskel':'image/png'}" ${anim||rig?'multiple':''}>
+ ${rig?'':'<button type="button" class="thin" data-framedesk>图库 · 粘贴到'+slots[slot]+'</button>'}
  <button class="dropPng" data-framepick>${icon('image')}${rig?'选择或拖入骨骼资源包':anim?'拖入多张图片，或点此选帧':'拖入或选择'+slots[slot]}<small>${anim?'拖动排序 · '+images.length+' 帧':rig?'支持多文件':'透明底图片'}</small></button>
  ${anim?'<div class="row wrap mt"><label>帧数 <input id="poseCount" type="number" min="3" max="24" value="9" style="width:72px"></label><button type="button" data-compose class="thin primary">生成'+actionNames[slot]+'帧</button><small>从立绘或已有帧生成 · 3–24 帧</small></div>':rig?'':'<button type="button" class="thin" data-drawpart>助手生成'+partNames[slot]+'</button>'}
  ${preview?'<div class="filmstrip">'+preview+'</div>':''}
@@ -277,6 +278,7 @@ document.addEventListener('click',async e=>{
   }catch(error){report(error)}finally{btn.disabled=false}
   return
  }
+ if(b.framedesk!==undefined)return imageDesk.open();
  if(b.framepick!==undefined)return $('#frameInput').click();
  if(b.folder){
   try{
