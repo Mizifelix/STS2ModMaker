@@ -190,7 +190,7 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             return desktop(type,project);
         }
         if(name.StartsWith("codex/",StringComparison.Ordinal))return await codex.Route(name[6..],body);
-        if(codex.Busy && name is "delete" or "build" or "deploy" or "refresh" or "ancientPlay" or "ancientValidate")
+        if(codex.Busy && name is "delete" or "build" or "deploy" or "refresh" or "ancientPlay" or "ancientValidate" or "ancientRestore")
             throw new InvalidOperationException("请等助手完成，或先停止本轮生成。");
         switch(name)
         {
@@ -210,9 +210,15 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             case "ancientCheck":
                 if(desktop==null)throw new InvalidOperationException("自检禁止读取个人游戏记录");
                 return AncientPlay.Verify(Current());
+            case "ancientPreflight":
+                if(desktop==null)throw new InvalidOperationException("自检禁止读取个人模组");
+                return AncientPlay.InspectMods(Path.Combine(Game,"mods"),Field("projectId"));
+            case "ancientRestore":
+                if(desktop==null)throw new InvalidOperationException("自检禁止切换模组");
+                return AncientPlay.Restore(Field("projectId"),Field("modStamp"));
             case "ancientPlay":case "ancientValidate":
                 if(desktop==null)throw new InvalidOperationException("自检禁止系统操作和部署");
-                return await AncientPlay.Validate(builder,Current(),store);
+                return await AncientPlay.Validate(builder,Current(),store,Field("modStamp"),body.GetProperty("pauseProject").GetBoolean());
 
             case "ancientPick":return GameDecompiler.AncientPick(Id(Field("projectId")),Field("id"));
             case "ancientCatalog":return game.AncientCatalog(Current());

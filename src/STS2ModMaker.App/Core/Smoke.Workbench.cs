@@ -3,6 +3,81 @@ namespace Maker.Core;
 
 static partial class Smoke
 {
+    // Exercise the actual dialog without consulting an installed game or allowing any deployment.
+    static async Task ModPreflightUi(WebView2 view,Func<string,string,Task> wait,Func<string,string,Task> check,Func<string,Task> capture)
+    {
+        await check("""
+            const state=window.preflightTest={api,project:JSON.stringify(p),revision:live.revision,
+              normal:'NewMod · 我的普通卡牌包',unsafe:'</textarea><i id="modInjected">测试 & 模组</i>',requests:0,writes:[]};
+            api=async(route,data)=>{
+              if(route==='ancientPreflight'){
+                if(data.projectId!==p.id||Object.keys(data).length!==1)throw Error('预检参数错误');
+                state.requests++;
+                return {stamp:'fixture',mods:[state.normal],conflicts:[],pause:'',paused:'',...state.next}
+              }
+              if(['ancientPlay','ancientRestore','ancientValidate','save','build','game','deploy','mods'].includes(route)){
+                state.writes.push(route);throw Error('测试禁止写入或启动游戏')
+              }
+              return state.api(route,data)
+            };
+            return !modal.open&&!live.uploading&&!dirty
+            ""","工作台 预检使用隔离数据，不连接游戏");
+        async Task Open(string fixture)
+        {
+            await view.ExecuteScriptAsync("preflightTest.next="+fixture+";$('#hallPlay').click()");
+            await wait("!!$('#popup[open] #modPreflight')&&live.uploading","工作台 先古替换等待模组预检");
+        }
+        async Task Cancel()
+        {
+            await view.ExecuteScriptAsync("$('#modCancel').click()");
+            await wait("!live.uploading&&!modal.open&&!$('#hallPlay').disabled","工作台 关闭预检并解除按钮占用");
+        }
+        try
+        {
+            await Open("{}");
+            await check("""
+                return $('#modList').readOnly&&$('#modList').value===preflightTest.normal&&
+                  modal.innerText.includes('27 件')&&modal.innerText.includes('SpireWorkshopAncients')&&
+                  !$('#modConfirm').disabled&&!$('#modPause')&&!$('#modRestore')
+                ""","工作台 普通 NewMod 可保留并列出，不要求暂停");
+            await Cancel();
+            await Open("{conflicts:['重复的先古替换：OtherMod','旧版清单：OtherMod/OtherMod.json']}");
+            await check("""
+                return $('#modConflicts').readOnly&&$('#modConflicts').value===preflightTest.next.conflicts.join('\n\n')&&
+                  !$('#modConfirm')&&!$('#modRestore')&&!$('#modPause')
+                ""","工作台 冲突详情完整且无继续、暂停或恢复入口");
+            await capture("layout-mod-conflict");
+            await Cancel();
+            await Open("{mods:['NewMod · 先古与卡牌'],pause:'NewMod/NewMod.json'}");
+            await check("""
+                const agree=$('#modPause'),submit=$('#modConfirm');
+                if(agree.checked||!submit.disabled||!modal.innerText.includes(preflightTest.next.pause))return false;
+                agree.click();
+                if(submit.disabled)return false;
+                agree.click();
+                return submit.disabled&&!agree.checked
+                ""","工作台 暂停本工程旧包必须显式勾选，取消勾选重新锁定");
+            await capture("layout-mod-pause");
+            await Cancel();
+            await Open("{mods:[],paused:'NewMod/NewMod.json'}");
+            await check("""
+                return $('#modRestore').offsetWidth>0&&!$('#modPause')&&!$('#modConfirm').disabled&&
+                  modal.innerText.includes(preflightTest.next.paused)
+                ""","工作台 已暂停时提供恢复原包入口");
+            await Cancel();
+            await Open("{mods:[preflightTest.unsafe],conflicts:[preflightTest.unsafe]}");
+            await check("""
+                return !$('#modInjected')&&$('#modList').value===preflightTest.unsafe&&$('#modConflicts').value===preflightTest.unsafe
+                ""","工作台 模组显示名与冲突详情不解析 HTML");
+            await Cancel();
+            await check("""
+                return preflightTest.requests===5&&!preflightTest.writes.length&&!busy&&!dirty&&
+                  JSON.stringify(p)===preflightTest.project&&live.revision===preflightTest.revision
+                ""","工作台 五次取消无保存、部署、恢复或启动，工程与修订未变");
+        }
+        finally {await view.ExecuteScriptAsync("api=preflightTest.api;delete window.preflightTest");}
+    }
+
     static async Task WorkbenchUi(WebView2 view,Func<string,string,Task> wait,Func<string,string,Task> check,Func<string,Task> capture,Func<int,int,Task> resize)
     {
         Task<string> Js(string s)=>view.ExecuteScriptAsync(s);
@@ -37,12 +112,8 @@ static partial class Smoke
             ""","工作台 事件第二屏只读切换");
         await Js("$('#ancientOpen').click()");
         await wait("$('#ancientHall')?.dataset.ready==='true'","工作台 直达先古殿堂");
+        await ModPreflightUi(view,wait,check,capture);
         await check("""
-            const original=window.confirm;
-            let asked=false;
-            window.confirm=text=>{asked=text.includes('27 件')&&text.includes('SpireWorkshopAncients');return false};
-            try{$('#hallPlay').click()}finally{window.confirm=original}
-            if(!asked||busy||dirty||$('#hallPlay').disabled)return false;
             for(const act of [3,2,1]){
               $('[data-hall-act="'+act+'"]').click();
               if(document.querySelectorAll('#hallGrid [data-hall-option][data-ready=true]').length!==9)return false;

@@ -71,7 +71,8 @@ window.live=(()=>{
   render(true);
   window.taskDesk?.invalidated()
  }
- const blocked=()=>busy||saving||deploying||modal.open||workshopAI.running||taskDesk.sending||taskDesk.committing;
+ const occupied=()=>busy||saving||modal.open||workshopAI.running||taskDesk.sending||taskDesk.committing;
+ const blocked=()=>deploying||occupied();
  async function check(force=false){
   if(!p||checking||blocked()||(!force&&(document.hidden||dirty&&issue)))return;
   const blank=!activeProject&&page==='home'&&!dirty&&!p.items.length;
@@ -172,26 +173,80 @@ window.live=(()=>{
   const content=parts.join('');
   if(content!==last||bar.hidden===!!content){bar.innerHTML=content;bar.hidden=!content;last=content}
   document.querySelectorAll('.lvScene[data-chapter]').forEach(root=>sceneMotion.paint(root,p.ancientScenes.find(s=>s.act===+root.dataset.chapter)));
-  document.querySelectorAll('[data-live="deploy"]').forEach(b=>b.disabled=deploying||!!issue)
+  document.querySelectorAll('#hallPlay,[data-live="deploy"]').forEach(b=>b.disabled=deploying||!!issue)
  }
  let last='';
  function checked(message){
   progress={id:p.id,revision,phase:message.includes('一致')?'ok':'old',text:message};
   paint()
  }
+ function reviewMods({mods,conflicts,pause,paused}){
+  const conflict=conflicts.length>0;
+  openDialog(conflict?'模组冲突 · 已阻止替换':'替换并验证 · Steam',`
+   <section id="modPreflight">
+    ${conflict?`<p class="red">发现 ${conflicts.length} 项冲突。未写入工程或模组，未启动 Steam。请处理后重新检查。</p>
+      <label class="mt"><span>冲突详情 · 点击后可按 Ctrl+A、Ctrl+C 复制</span>
+       <textarea id="modConflicts" readonly rows="5">${H(conflicts.join('\n\n'))}</textarea></label>`:
+     `<p>请先退出游戏。仅替换 <b>mods/SpireWorkshopAncients</b> 的 27 件先古、关联卡和场景。</p>
+      <p class="mt gold">Steam 启动后可能加载下列本地模组和创意工坊模组。请只在信任这些来源时继续。</p>`}
+    <label class="mt"><span>其他本地模组 · ${mods.length} 个</span>
+     <textarea id="modList" readonly rows="${Math.min(6,Math.max(2,mods.length))}">${H(mods.length?mods.join('\n'):'未发现其他本地模组')}</textarea></label>
+    ${!conflict&&pause?`<div class="tile">
+     <p>本工程旧包也会替换先古：<b>${H(pause)}</b>。继续会暂停整个旧包，包括普通内容。</p>
+     <p class="hint">仅改名清单，不删除 DLL、PCK 或工程。以后可在这里恢复原包。</p>
+     <label class="row mt"><input type="checkbox" id="modPause">我同意暂停本工程的整个旧模组</label>
+    </div>`:''}
+    ${!conflict&&paused?`<p class="mt">本工程原包已暂停：<b>${H(paused)}</b>。继续替换将保持暂停；恢复原包会停用先古专包，不启动 Steam。</p>`:''}
+    ${conflict?'':'<p class="hint mt">取消不会保存工程、替换文件或启动 Steam。</p>'}
+    <div class="row mt wrap">
+     ${!conflict&&paused?'<button type="button" id="modRestore">恢复原包</button>':''}
+     <button type="button" class="right" id="modCancel" autofocus>${conflict?'关闭':'取消'}</button>
+     ${conflict?'':`<button type="button" id="modConfirm" class="primary" ${pause?'disabled':''}>保存、替换并启动 Steam</button>`}
+    </div>
+   </section>`);
+  return new Promise(resolve=>{
+   let action='';
+   const choose=value=>{if(modal.open){action=value;modal.close()}};
+   modal.addEventListener('close',()=>resolve(action),{once:true});
+   $('#modCancel').onclick=()=>choose('');
+   if(conflict)return;
+   const submit=$('#modConfirm'),consent=$('#modPause');
+   if(pause)consent.onchange=()=>{submit.disabled=!consent.checked};
+   submit.onclick=()=>{
+    if(!pause||consent.checked)choose(pause?'pause':'deploy')
+   };
+   if(paused)$('#modRestore').onclick=()=>{
+    if(confirm('确认停用先古专包 SpireWorkshopAncients 并恢复原包？\n'+paused+'\n请先退出游戏。本操作不会启动 Steam。'))choose('restore')
+   }
+  })
+ }
  async function deploy(){
   if(blocked()||issue)return say('请先完成当前写入或处理工程冲突。',true);
-  if(!confirm('保存当前工程，替换正式游戏模组并通过 Steam 启动？\n\n只部署 mods/SpireWorkshopAncients 的 27 件先古、关联卡和场景。缺失项不会用模板代替。请先退出游戏。\n\n启动会加载本工程的代码和已启用的创意工坊模组。验证本次载入后保留游戏窗口，不替你开始对局。'))return;
+  const project=p,id=p.id,initial=revision;
+  const stillCurrent=()=>project===p&&p.id===id&&initial===revision&&!issue&&!occupied();
   deploying=true;
-  const id=p.id;
   try{
+   paint();
+   const check=await api('ancientPreflight',{projectId:id});
+   if(!stillCurrent())throw Error('当前工程或操作状态已改变，请重新检查。');
+   const action=await reviewMods(check);
+   if(!action)return;
+   if(!stillCurrent())throw Error('工程已变动，请重新检查。');
+   if(action==='restore'){
+    const message=await api('ancientRestore',{projectId:id,modStamp:check.stamp});
+    if(project===p){
+     progress={id,revision,text:message,phase:'ok'};
+     say(message)
+    }
+    return
+   }
    if(pool(1).length+pool(2).length+pool(3).length<27)throw Error('工程没有完整的 27 件先古，请先点「导入清单」并应用。');
    if((dirty||activeProject!==id)&&!await save())return;
    if(id!==p.id)return;
    const submitted=structuredClone(p);
    progress={id,revision,text:'正在校验工程和图片，随后通过 Steam 启动并读取本次游戏日志…',phase:'busy'};
    paint();
-   const message=await api('ancientValidate',{project:submitted,revision});
+   const message=await api('ancientValidate',{project:submitted,revision,modStamp:check.stamp,pauseProject:action==='pause'});
    if(progress?.id!==id)return;
    progress.phase='ok';progress.text=message;
    if(id===p.id&&!dirty&&progress.revision===revision)workbench.deployed(message,submitted)

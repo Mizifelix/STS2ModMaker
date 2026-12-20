@@ -146,7 +146,11 @@ static partial class AncientPlay
         var p=Compose(source);
         var build=await builder.Build(p);
         StopIfRunning();
-        await builder.Deploy(p);
+        string mods=Path.Combine(Game,"mods");
+        var check=InspectMods(mods,source.Id);
+        if(check.Mods.Length!=0||check.Conflicts.Length!=0||check.Paused!="")
+            throw new IOException("请使用先古殿堂的「替换并验证 · Steam」确认模组列表。");
+        ModBuilder.Install(build,mods);
         foreach(var f in build.Files)
             if(Hash(Path.Combine(Game,"mods",Bundle,f.Name))!=f.Sha256)
                 throw new IOException("安装文件回读不符，未启动："+f.Name);

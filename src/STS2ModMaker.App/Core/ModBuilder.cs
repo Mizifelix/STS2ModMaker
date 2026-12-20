@@ -146,6 +146,9 @@ sealed class ModBuilder(GameDecompiler game, ChildRunner child,string? checkFold
         try
         {
             if(!builds.TryGetValue(Id(p.Id),out var b)||b.snapshot!=Encode(p)) throw new InvalidOperationException("请先构建当前版本，再部署");
+            if(p.Id.Equals(AncientPlay.Bundle,StringComparison.OrdinalIgnoreCase))
+                throw new IOException("SpireWorkshopAncients 是先古专包保留 ID。请使用先古殿堂的「替换并验证 · Steam」。");
+            using var lease=AncientPlay.DeploymentLock();
             return Install(b.result,Path.Combine(Game,"mods"));
         }
         finally {busy.Release();}
@@ -157,11 +160,16 @@ sealed class ModBuilder(GameDecompiler game, ChildRunner child,string? checkFold
         foreach(var f in bundle.Files)
             if(Hash(Path.Combine(bundle.Folder,f.Name))!=f.Sha256) throw new InvalidDataException("构建产物已变化，请重新构建");
         string dest=Path.Combine(mods,Id(bundle.Id));
+        if(bundle.Id!=AncientPlay.Bundle && File.Exists(Path.Combine(mods,AncientPlay.Bundle,AncientPlay.Bundle+".json")) &&
+           AncientPlay.ReplacesAncients(Path.Combine(bundle.Folder,bundle.Id+".dll"),bundle.Id))
+            throw new IOException("先古专包已启用，新包也会替换先古。请改用先古殿堂的「替换并验证 · Steam」，避免加载两套规则。");
         foreach(var d in new[]{mods,dest})
         {
             if(Directory.Exists(d) && File.GetAttributes(d).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("拒绝链接目录："+d);
             Directory.CreateDirectory(d);
         }
+        if(File.Exists(Path.Combine(dest,bundle.Id+".json"+AncientPlay.PausedSuffix)))
+            throw new IOException("该模组已暂停。请在先古殿堂点「替换并验证 · Steam」→「恢复原包」，再部署。");
         string backup=Cache("deploy-backups",bundle.Id,DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-ffff"));
         foreach(var f in bundle.Files)
         {

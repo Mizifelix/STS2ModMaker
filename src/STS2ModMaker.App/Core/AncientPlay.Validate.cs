@@ -7,7 +7,7 @@ namespace Maker.Core;
 
 static partial class AncientPlay
 {
-    static FileStream DeploymentLock()=>new(Cache("ancient-install.lock"),FileMode.OpenOrCreate,
+    internal static FileStream DeploymentLock()=>new(Cache("ancient-install.lock"),FileMode.OpenOrCreate,
         FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose);
 
     // Unlike the quick play button, verified deployment must not silently substitute templates.
@@ -62,27 +62,6 @@ static partial class AncientPlay
                     throw new IOException($"第{scene.Act}章 {slot} 语音回读不符。");
         }
         return images;
-    }
-
-    // The game recursively discovers .json manifests; do not run other mods in the check profile.
-    internal static void InspectMods(string mods)
-    {
-        var own=Path.Combine(mods,Bundle,Bundle+".json");
-        void Visit(string dir)
-        {
-            foreach(var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
-            {
-                if(entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                    throw new IOException("无法安全验证：模组目录内有链接 "+entry.FullName);
-                if(entry is DirectoryInfo sub)Visit(sub.FullName);
-                else if(entry.Extension.Equals(".json",StringComparison.OrdinalIgnoreCase)
-                    && !entry.FullName.Equals(own,StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("检测到其他模组清单，请勿混入其他本地模组。请先移出 mods："+entry.FullName);
-            }
-        }
-        Directory.CreateDirectory(mods);
-        if(File.GetAttributes(mods).HasFlag(FileAttributes.ReparsePoint))throw new IOException("拒绝链接目录："+mods);
-        Visit(mods);
     }
 
     static void CheckModApproval()
@@ -161,7 +140,7 @@ static partial class AncientPlay
                 return child.Id;
             }
         }
-        throw new TimeoutException("已部署，但未在 100 秒内确认 Steam 本次启动并载入先古模组。请检查 Steam 的启动提示、模组开关和游戏日志，然后点「检查生效」。");
+        throw new TimeoutException("已部署，但未在 100 秒内确认 Steam 本次启动并载入先古模组。请检查 Steam 提示、模组开关和日志，再点「检查生效」。如需恢复暂停的原包，请退出游戏后在同一工程点「替换并验证 · Steam」→「恢复原包」。");
     }
 
     // Install only the three known files, never replace a user's entire mods folder.
@@ -211,14 +190,14 @@ static partial class AncientPlay
         }
     }
 
-    public static async Task<string> Validate(ModBuilder builder,Project source,ProjectStore store)
+    public static async Task<string> Validate(ModBuilder builder,Project source,ProjectStore store,string modStamp,bool pauseProject)
     {
         using var lease=DeploymentLock();
         StopIfRunning();
         CheckModApproval();
         SteamClient();
         string mods=Path.Combine(Game,"mods"),dest=Path.Combine(mods,Bundle);
-        InspectMods(mods);
+        var approved=ConfirmMods(mods,source.Id,modStamp);
         var package=SavedDesign(store,source);
         string snapshot=Snapshot(package);
         var build=await builder.Build(package);
@@ -228,18 +207,19 @@ static partial class AncientPlay
             if(Hash(Path.Combine(stage,file.Name))!=file.Sha256)throw new IOException("生成文件与分发包不同："+file.Name);
         var receipt=Capture(package,build);
         string run=Directory.CreateDirectory(Cache("ancient-validation",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff"))).FullName;
-        InspectMods(mods);
         SavedDesign(store,source);
         StopIfRunning();
         int images=0;
-        await ReplaceAndVerify(build,dest,run,()=>{
+        await PauseProject(mods,source.Id,modStamp,pauseProject,()=>ReplaceAndVerify(build,dest,run,()=>{
             images=CheckPackage(package,build,dest);
-            InspectMods(mods);
+            var after=InspectMods(mods,source.Id);
+            if(after.Conflicts.Length>0 || after.Pause!="" || after.OtherStamp!=approved.OtherStamp)
+                throw new IOException("替换期间其他本地模组已变化，请重新检查。");
             SavedDesign(store,source);
             StopIfRunning();
             Write(Cache("ancient-install.json"),Encode(receipt));
             return Task.CompletedTask;
-        });
+        }));
         // Steam owns the visible game. Never replace files or terminate that process after launch.
         int pid=await ProbeSteam(run,dest);
         SavedDesign(store,source);
