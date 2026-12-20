@@ -337,10 +337,19 @@ sealed class CodexAssistant
             // A complete local event must not read API credentials, including on a compiler error.
             var provider=new Lazy<ICodexClient>(()=>Provider(profile));
             PatchResult result;
-            if(icons!=null)
+            var motion=icons!=null?null:SceneDesign.Copy(p,request,mode=="selected"?targets!.ToArray():[])??SceneDesign.Motion(p,request,active,mode=="selected"?targets!.ToArray():[]);
+            if(motion!=null)
+            {
+                local=true;
+                var next=StudioPatch.Apply(p,p,motion.Edits,false);
+                var changes=StudioPatch.Diff(p,next).Select(e=>new Change(e.Kind,e.Id,e.Kind=="ancient"?"第"+e.Id+"章":e.Id,"修改",e.Field)).ToList();
+                result=new(next,motion.Reply,changes,new(motion.Edits[0].Kind,motion.Edits[0].Id));
+            }
+            else if(icons!=null)
             {
                 var answer=await icons.Generate(Phase,token);
                 token.ThrowIfCancellationRequested();
+                answer=SceneDesign.Finish(p,answer,request,active,mode=="selected"?targets!.ToArray():[]);
                 result=icons.Plan.Result(p,answer);
             }
             else
@@ -395,7 +404,7 @@ sealed class CodexAssistant
                     if(repairs.Length>0)build=build with {Log=repairs.ToString()+build.Log};
                     break;
                 }
-                catch(InvalidOperationException e) when(icons==null && trade==null && fixes<settings.AutoFixRounds && scope.Count>0 && e.Message.StartsWith("dotnet.exe exit="))
+                catch(InvalidOperationException e) when(motion==null && icons==null && trade==null && fixes<settings.AutoFixRounds && scope.Count>0 && e.Message.StartsWith("dotnet.exe exit="))
                 {
                     var failed=CodexPrompt.FailedItems(id,e.Message,scope);
                     if(failed.Count==0)throw;
@@ -421,6 +430,7 @@ sealed class CodexAssistant
                     candidate=patch.Project;
                 }
             }
+            result=result with{Reply=MechanicNote.Report(p,candidate,request,result.Reply,build!=null)};
             lock(gate)
             {
                 token.ThrowIfCancellationRequested();
@@ -439,7 +449,9 @@ sealed class CodexAssistant
             if(settings.AutoDeploy && build!=null && desktop!=null && !closing.IsCancellationRequested)
             {
                 Phase("正在部署到游戏…");
-                deployment=await builder.Deploy(candidate);
+                var review=await builder.Review(candidate);
+                deployment=review.Conflicts.Length!=0 || review.Pause.Length!=0 || review.Resume!=""?
+                    "未自动部署，请在「部署」中确认模组清单切换。":await builder.Deploy(candidate,review.Stamp);
             }
         }
         catch(Exception ex)

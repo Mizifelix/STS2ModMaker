@@ -190,10 +190,13 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             return desktop(type,project);
         }
         if(name.StartsWith("codex/",StringComparison.Ordinal))return await codex.Route(name[6..],body);
-        if(codex.Busy && name is "delete" or "build" or "deploy" or "refresh" or "ancientPlay" or "ancientValidate" or "ancientRestore")
+        if(codex.Busy && name is "delete" or "build" or "deploy" or "refresh" or "ancientPlay" or "ancientValidate" or "ancientRestore" or "ancientParkCopies")
             throw new InvalidOperationException("请等助手完成，或先停止本轮生成。");
         switch(name)
         {
+            case "designTrack":return SceneDesign.Track(Field("layer"),Field("style"),body.GetProperty("count").GetInt32(),
+                body.GetProperty("duration").GetDouble(),body.GetProperty("loop").GetBoolean(),body.GetProperty("strength").GetDouble());
+            case "designFrames":return ActionFrames.Render(Field("png"),Field("action"),body.GetProperty("count").GetInt32());
             case "motionRead":case "motionSave":case "motionOpen":case "motionInit":{
                 string root=CharacterAssets.Ensure(desktop==null?Cache("checks","projects"):Local("projects"),Field("projectId"),Field("hero"),
                     name=="motionInit"?body.GetProperty("motion").Deserialize<CharacterMotion>(Json):null);
@@ -213,6 +216,9 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             case "ancientPreflight":
                 if(desktop==null)throw new InvalidOperationException("自检禁止读取个人模组");
                 return AncientPlay.InspectMods(Path.Combine(Game,"mods"),Field("projectId"));
+            case "ancientParkCopies":
+                if(desktop==null)throw new InvalidOperationException("自检禁止切换模组");
+                return AncientPlay.ParkDesktop(Field("projectId"),Field("modStamp"));
             case "ancientRestore":
                 if(desktop==null)throw new InvalidOperationException("自检禁止切换模组");
                 return AncientPlay.Restore(Field("projectId"),Field("modStamp"));
@@ -254,15 +260,25 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
                 var candidate=Current();
                 var result=await builder.Build(candidate,testOnly:desktop==null);
                 if(desktop!=null&&codex.AutoDeploy)
-                    result=result with {Deployment=await builder.Deploy(candidate)};
+                {
+                    var review=await builder.Review(candidate);
+                    result=result with {Deployment=review.Conflicts.Length==0 && review.Pause.Length==0 && review.Resume==""
+                        ?await builder.Deploy(candidate,review.Stamp):"review"};
+                }
                 return result;
             }
             case "log":return builder.Log;
+            case "deploymentReview":{
+                if(desktop==null)throw new InvalidOperationException("自检禁止读取个人模组");
+                var expected=Current();
+                ProjectCompletion.Apply(expected,game);
+                return await builder.Review(expected);
+            }
             case "deploy":
                 var project=Current();
                 if(desktop==null) throw new InvalidOperationException("自检禁止部署");
                 ProjectCompletion.Apply(project,game);
-                return await builder.Deploy(project);
+                return await builder.Deploy(project,Field("stamp"));
             case "import":case "png":case "game":case "mods":return Action(name);
             case "export":case "exportPng":case "dist":case "generated":return Action(name,Current());
             default:throw new ArgumentException("未知操作："+name);

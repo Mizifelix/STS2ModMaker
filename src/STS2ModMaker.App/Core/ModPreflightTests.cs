@@ -5,6 +5,47 @@ namespace Maker.Core;
 // Only synthetic files. Exercise the same preflight, transaction and rollback as the desktop.
 static class ModPreflightTests
 {
+    static void Check(bool ok,string message){if(!ok)throw new InvalidDataException(message);}
+
+    static async Task InstallReviewCases(string root,TextWriter log)
+    {
+        string mods=Path.Combine(root,"regular"),folder=Directory.CreateDirectory(Path.Combine(mods,"NewMod")).FullName;
+        string active=Path.Combine(folder,"NewMod.json");
+        string copy=Path.Combine(Directory.CreateDirectory(Path.Combine(mods,"copies")).FullName,"NewMod.json");
+        string third=Path.Combine(Directory.CreateDirectory(Path.Combine(mods,"Third")).FullName,"Third.json");
+        string special=Path.Combine(Directory.CreateDirectory(Path.Combine(mods,AncientPlay.Bundle)).FullName,AncientPlay.Bundle+".json");
+        File.WriteAllText(special,Encode(new{id=AncientPlay.Bundle}));
+        File.WriteAllText(active,Encode(new{id="Other"}));
+        File.WriteAllText(third,Encode(new{id="Third",has_dll=false}));
+        Check(AncientPlay.ReviewInstall(mods,"NewMod",false).Conflicts.Length!=0,"wrong owner accepted");
+        File.WriteAllText(active,Encode(new{id="NewMod",version=1}));
+        File.Copy(active,copy);
+        string old=Hash(active);
+        var initial=AncientPlay.ReviewInstall(mods,"NewMod",true);
+        Check(initial.Conflicts.Length==0 && initial.Pause.Length==2 && AncientPlay.ReviewInstall(mods,"NewMod",false).Pause.Length==1,"incorrect conflicts");
+        string stage=Directory.CreateDirectory(Path.Combine(root,"regularStage")).FullName;
+        List<OutputFile> files=[];
+        foreach(var suffix in new[]{".json",".dll",".pck"})
+        {
+            var path=Path.Combine(stage,"NewMod"+suffix);
+            File.WriteAllText(path,suffix==".json"?Encode(new{id="NewMod",version=2}):"test");
+            files.Add(new(Path.GetFileName(path),new FileInfo(path).Length,Hash(path)));
+        }
+        var result=new BuildResult("NewMod","",files,stage,stage,0,[]);
+        Task<string> Commit(string stamp,Action callback)=>AncientPlay.SwitchInstall(mods,result,true,stamp,Path.Combine(root,Guid.NewGuid().ToString()),callback);
+        File.AppendAllText(third," ");
+        string outside=Hash(third);
+        try{await Commit(initial.Stamp,()=>{});throw new Exception("stale accepted");}
+        catch(IOException ex) when(ex.Message.Contains("确认后")){}
+        var review=AncientPlay.ReviewInstall(mods,"NewMod",true);
+        try{await Commit(review.Stamp,()=>throw new IOException("fixture"));throw new Exception("rollback missed");}
+        catch(InvalidOperationException ex) when(ex.InnerException?.Message=="fixture"){}
+        Check(Hash(copy)==old&&Hash(active)==old&&File.Exists(special)&&Hash(third)==outside,"original not restored");
+        await Commit(review.Stamp,()=>{});
+        Check(!File.Exists(copy)&&!File.Exists(special)&&Hash(third)==outside&&Hash(active)==files[0].Sha256,"coexistence failed");
+        log.WriteLine("PASS regular install: NewMod + unrelated mod, same-ID copy, special bundle, stale consent, wrong owner, rollback, verified switch");
+    }
+
     internal static async Task Run(TextWriter log)
     {
         var root=Directory.CreateTempSubdirectory("sts2-preflight-").FullName;
@@ -13,7 +54,7 @@ static class ModPreflightTests
             const string bundle=AncientPlay.Bundle;
             string mods=Path.Combine(root,"mods"),dest=Path.Combine(mods,bundle);
             AncientPlay.ModCheck Scan()=>AncientPlay.InspectMods(mods,"NewMod");
-            static void Check(bool ok,string message){if(!ok)throw new InvalidDataException(message);}
+
             var empty=Scan();
             Check(!Directory.Exists(mods) && empty.Conflicts.Length==0,"Preflight wrote to missing mods");
             var folder=Directory.CreateDirectory(Path.Combine(mods,"NewMod")).FullName;
@@ -30,6 +71,12 @@ static class ModPreflightTests
             var copy=Path.Combine(folder,"copy.json");
             File.WriteAllText(copy,text.Replace("NewMod","newmod"));
             Check(Scan().Conflicts.Length>0,"Duplicate id was allowed");
+            var dup=Scan();
+            Check(dup.Copies.SequenceEqual([Path.GetRelativePath(mods,copy)]),"wrong copy offered");
+            string saved=Path.Combine(mods,AncientPlay.ParkCopies(mods,"NewMod",dup.Stamp).Single());
+            Check(Scan().Conflicts.Length==0&&Hash(normal)==digest&&File.Exists(saved),"wrong copy parked");
+            File.Move(saved,copy);
+            log.WriteLine("PASS duplicate manifest resolution: only confirmed NewMod copy parked, canonical bytes unchanged");
             File.WriteAllText(copy,Encode(new{id=bundle}));
             Check(Scan().Conflicts.Length>0,"Second ancient manifest was allowed");
             File.Delete(copy);
@@ -72,6 +119,7 @@ static class ModPreflightTests
                 return Task.CompletedTask;
             });
             Check(Original().SequenceEqual(files.Select(f=>f.Sha256)) && Hash(normal)==digest,"Installed wrong files");
+            await InstallReviewCases(root,log);
             log.WriteLine("PASS mod replacement: dedicated JSON/DLL/PCK only, failure rolls back, NewMod SHA256 unchanged");
         }
         finally{Directory.Delete(root,true);}

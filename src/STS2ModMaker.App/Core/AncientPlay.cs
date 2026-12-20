@@ -159,7 +159,7 @@ static partial class AncientPlay
         return $"已部署并回读 {p.Items.Count(i=>i.Kind=="relic")} 件 · DLL/PCK {stamp} · {launch()}";
     }
 
-    static void StopIfRunning()
+    internal static void StopIfRunning()
     {
         var running=Process.GetProcessesByName("SlayTheSpire2");
         foreach(var process in running)process.Dispose();

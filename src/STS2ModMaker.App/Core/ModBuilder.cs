@@ -140,16 +140,31 @@ sealed class ModBuilder(GameDecompiler game, ChildRunner child,string? checkFold
     }
 
     // Only desktop builds enter builds[]; the isolated host also rejects deployment at the API boundary.
-    public async Task<string> Deploy(Project p)
+    (BuildResult Build,bool Ancients) Ready(Project p)
+    {
+        if(!builds.TryGetValue(Id(p.Id),out var b)||b.snapshot!=Encode(p))throw new InvalidOperationException("请先构建当前版本，再部署");
+        if(p.Id.Equals(AncientPlay.Bundle,StringComparison.OrdinalIgnoreCase))
+            throw new IOException("SpireWorkshopAncients 是先古专包保留 ID。请使用先古殿堂的「替换并验证 · Steam」。");
+        return (b.result,AncientPlay.ReplacesAncients(Path.Combine(b.result.Folder,p.Id+".dll"),p.Id));
+    }
+
+    public async Task<AncientPlay.InstallReview> Review(Project p)
+    {
+        await busy.WaitAsync();
+        try{return AncientPlay.ReviewInstall(Path.Combine(Game,"mods"),p.Id,Ready(p).Ancients);}
+        finally{busy.Release();}
+    }
+
+    public async Task<string> Deploy(Project p,string stamp)
     {
         await busy.WaitAsync();
         try
         {
-            if(!builds.TryGetValue(Id(p.Id),out var b)||b.snapshot!=Encode(p)) throw new InvalidOperationException("请先构建当前版本，再部署");
-            if(p.Id.Equals(AncientPlay.Bundle,StringComparison.OrdinalIgnoreCase))
-                throw new IOException("SpireWorkshopAncients 是先古专包保留 ID。请使用先古殿堂的「替换并验证 · Steam」。");
+            var (build,replaces)=Ready(p);
             using var lease=AncientPlay.DeploymentLock();
-            return Install(b.result,Path.Combine(Game,"mods"));
+            AncientPlay.StopIfRunning();
+            return await AncientPlay.SwitchInstall(Path.Combine(Game,"mods"),build,replaces,stamp,
+                Cache("deploy-backups",p.Id,Guid.NewGuid().ToString("N")),AncientPlay.StopIfRunning);
         }
         finally {busy.Release();}
     }

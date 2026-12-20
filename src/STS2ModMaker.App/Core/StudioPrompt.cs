@@ -13,7 +13,7 @@ static class StudioPrompt
           "reply":{"type":"string"},
           "edits":{"type":"array","items":{"type":"object","additionalProperties":false,
             "required":["kind","id","field","value"],"properties":{
-              "kind":{"type":"string","enum":["card","relic","potion","character","event","monster","encounter","power","framework","project"]},
+              "kind":{"type":"string","enum":["card","relic","potion","character","event","monster","encounter","power","framework","ancient","project"]},
               "id":{"type":"string"},"field":{"type":"string"},"value":{"type":"string"}
             }}}
         }}
@@ -208,6 +208,9 @@ static class StudioPrompt
                 }
             }
         }
+        rules.Add(MechanicNote.Guide);
+        if(SceneDesign.SceneIntent(turn.Text,turn.Focus)||SceneDesign.Animation(turn.Text))
+            rules.Add("kind=ancient，field 为单个属性，value 是对应 JSON 文本。"+SceneDesign.Guide);
         return string.Join('\n',rules)+"\n输入数据：\n"+data;
     }
 }

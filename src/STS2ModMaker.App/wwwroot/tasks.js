@@ -80,7 +80,7 @@ window.taskDesk=(()=>{
   const turns=data.turns;
   if(!turns.length){
    delete flow.dataset.rendered;
-   flow.innerHTML='<h3>想先做哪一部分？</h3><small>每个任务单独记住对话。极速草稿仅用本地规则；调用 Codex 时按需提供相关工程文本。先古附图只在本地使用，不传给模型。</small>'+
+   flow.innerHTML='<h3>想先做哪一部分？</h3><small>每个任务单独记住对话。极速草稿仅用本地规则；调用 Codex 时按需提供相关工程文本。素材附图只在本地使用，不传给模型。</small>'+
      '<div class="ideas">'+ideas.map(([m,title],i)=>button('idea:'+i,title)).join('')+'</div><small>Enter 发送　Shift+Enter 换行　Ctrl+J 新任务</small>';return
   }
   const stamp=thread+turns.length+turns.map(t=>t.state).join() +row().phase+row().seconds;
@@ -98,7 +98,7 @@ window.taskDesk=(()=>{
     return '<div class="row">'+(e.field!=='$delete'&&t.state==='applied'?button('jump:'+n+':'+i,label):'<small>'+H(label)+'</small>')+'</div>'+
            (e.field==='$delete'?'':(pending&&before!==undefined?'<small>当前</small><pre>'+show(before)+'</pre><small>建议</small>':'')+'<pre>'+show(val)+'</pre>')
    }).join('');
-   const preview=pending&&t.edits.some(e=>e.kind==='relic'&&e.field==='png')?'<div class="iconPreview" data-icons="'+H(t.key)+'"></div>':'';
+   const preview=pending&&t.edits.some(e=>e.field==='png'||e.field.startsWith('motion.')||/^ancientScenes\.\d+\.(portrait|avatar|background|dialogueBox)$/.test(e.field))?'<div class="iconPreview" data-icons="'+H(t.key)+'"></div>':'';
    const acts=pending?button('apply:'+n,'应用到画面','thin primary')+button('discard:'+n,'放弃') :
      t.state==='applied'?button('undo:'+n,'撤销本轮')+button('jump:'+n+':0','查看改动') :
      ['failed','stopped','discarded'].includes(t.state)?button('retry:'+n,'取回需求'):'';
@@ -188,6 +188,11 @@ window.taskDesk=(()=>{
   const n=thread||prompt.value.trim()||attachments.length||pin?nextLane():lane;
   await choose('',n)
  }
+ async function prefill(text,m){
+  if(prompt.value.trim()||attachments.length){fold(true);return say('已保留当前草稿，请先发送或清空。')}
+  await fresh();reference=null;mode.value=m;only.checked=false;remove.checked=false;
+  prompt.value=text;fold(true);context();prompt.focus()
+ }
  async function forward(text,m,limited,allow){
   await fresh();reference=null;mode.value=m;only.checked=limited;remove.checked=allow;
   prompt.value=text;context();await send()
@@ -206,7 +211,7 @@ window.taskDesk=(()=>{
   if(attachments.length&&(!['instant','direct','review'].includes(mode.value)||only.checked||remove.checked||reference))
    throw Error('带图修改请选择直接修改、极速草稿或先预览，取消勾选项、参考和删除许可。');
   if(pin&&!pinned())throw Error('本栏目标已移除。请点击目标名称解除，再选择新的遗物。');
-  if(attachments.some(a=>a.item&&!p.items.some(i=>i.id===a.item&&i.kind==='relic')))throw Error('图标对应的遗物已移除，请重新添加图片。');
+  if(attachments.some(a=>a.item&&!p.items.some(i=>i.id===a.item)))throw Error('图标对应的条目已移除，请重新添加图片。');
   const text=[input,...attachments.map((a,n)=>(a.item?'@'+a.item+' 图标':a.label)+'换成图'+(n+1))].filter(Boolean).join('\n');
   if(!text)return;
   const images=attachments.map(a=>a.png);
@@ -323,12 +328,12 @@ window.taskDesk=(()=>{
  let previous=null;
  function refreshMedia(){
   if(previous!==attachments){
-   mediaBtn.innerHTML=attachments.length?attachments.map(preview).join('')+' '+attachments.length+'/4':icon('image')+'先古附图';
+   mediaBtn.innerHTML=attachments.length?attachments.map(preview).join('')+' '+attachments.length+'/4':icon('image')+'素材附图';
    previous=attachments
   }
   mediaBtn.disabled=sending||reading;
   $('#taskContext').classList.toggle('pinned',!!pin);
-  prompt.placeholder=pinned()?'正在改「'+pinned().zh+'」 · 例如：改名为晨星。点「先古附图」可一起更换图标、立绘、背景和对话框。':promptHint
+  prompt.placeholder=pinned()?'正在改「'+pinned().zh+'」 · 例如：改名为晨星。点「素材附图」可一起更换图标、立绘、背景和对话框。':promptHint
  }
  $('#taskContext').onclick=()=>{pin='';context()};
  async function artTarget(id){
@@ -340,36 +345,36 @@ window.taskDesk=(()=>{
   pin=id;live.select(id);fold(true);refreshMedia();prompt.focus()
  }
  function manageMedia(){
-  const list=p.items.filter(isGift);
-  if(!list.length)return say('请先在先古殿堂中加入要编辑的奖励。',true);
+  const list=p.items.filter(i=>['card','event','potion','relic','character','monster'].includes(i.kind));
+
   const first=attachments[0],target=pinned()||list.find(i=>i.id===first?.item)||list.find(i=>i===current())||live.target()||list[0];
-  let act=Number(first?.act||target.id[7]),id=target.id;
+  let act=Number(first?.act||(target&&isGift(target)?target.id[7]:1)),id=target?.id||'';
   let temp=attachments.slice();
-  media.innerHTML='<div class="lvDialogHead"><h2>先古附图</h2><button id="tmClose" aria-label="取消">×</button></div>'+
+  media.innerHTML='<div class="lvDialogHead"><h2>素材附图</h2><button id="tmClose" aria-label="取消">×</button></div>'+
     '<div class="lvDialogHead"><select id="tmAct" aria-label="场景章节">'+[1,2,3].map(n=>option(n,'第'+'一二三'[n-1]+'章',act===n)).join('')+'</select>'+
-    '<select id="tmGift" aria-label="遗物图标目标"></select></div>'+
+    '<select id="tmGift" aria-label="图片目标"></select></div>'+
     '<div class="lvSlots"></div><input type="file" id="tmFile" hidden accept="image/png,.png">'+
-    '<p>点选或拖入 PNG · 每张最多 24 MB。图标对应所选遗物，立绘、背景和对话框对应整章。图片只在本地处理。</p>'+
+    '<p>点选或拖入 PNG · 每张最多 24 MB。图标对应所选条目，立绘、背景和对话框对应整章。图片只在本地处理。</p>'+
     '<div class="lvDialogHead"><small id="tmHint" role="status">添加后点发送，可同时输入效果改动。</small><button type="button" class="primary" id="tmDone">添加到本栏</button></div>';
   const slots=media.querySelector('.lvSlots'),picker=$('#tmFile'),gift=$('#tmGift'),acts=$('#tmAct'),done=$('#tmDone');
   function drawMedia(){
-   gift.innerHTML=list.filter(i=>+i.id[7]===act).map(i=>option(i.id,i.zh,id===i.id)).join('');
+   gift.innerHTML=list.filter(i=>!isGift(i)||+i.id[7]===act).map(i=>option(i.id,i.zh+' · @'+i.id,id===i.id)).join('');
    id=gift.value;
-   gift.disabled=!!temp.length||reading;acts.disabled=!!temp.length||reading;done.disabled=reading||!id;
+   gift.disabled=!!temp.length||reading;acts.disabled=!!temp.length||reading;done.disabled=reading;
    slots.innerHTML=fieldNames.map((name,n)=>{
     const a=temp.find(a=>a.slot===n);
-    return '<div class="lvSlot"><button type="button" data-slot="'+n+'" '+(reading||!id?'disabled':'')+'>'+
+    return '<div class="lvSlot"><button type="button" data-slot="'+n+'" '+(reading||(!n&&!id)?'disabled':'')+'>'+
      (a?preview(a):icon('image'))+'<b>'+name+'</b><small>'+(a?'重新选择':'＋ PNG')+'</small></button>'+
      (a?'<button data-clear="'+n+'" title="移除'+name+'">×</button>':'')+'</div>'
    }).join('');
    $('#tmHint').textContent=reading?'正在检查 PNG…':temp.length?'已添加 '+temp.length+' 张，移除全部后可换目标。':id?'添加后点发送，可同时输入效果改动。':'该章没有已加入的奖励。'
   }
   async function add(slot,files){
-   if(reading||!id)return;
+   if(reading||(!slot&&!id))return;
    reading=true;drawMedia();
    try{
     const png=await ancientStudio.readPng(files);
-    const name=list.find(i=>i.id===id).zh;
+    const name=list.find(i=>i.id===id)?.zh||'';
     const label=(slot?'第'+'一二三'[act-1]+'章先古':name)+fieldNames[slot];
     temp=temp.filter(a=>a.slot!==slot).concat({slot,act,item:slot?'':id,name,label,png}).sort((a,b)=>a.slot-b.slot)
    }finally{reading=false;drawMedia()}
@@ -393,7 +398,7 @@ window.taskDesk=(()=>{
   done.onclick=()=>{
    attachments=temp;
    if(temp.length){
-    pin=id;live.select(id);
+    pin=list.some(i=>i.id===id&&isGift(i))?id:'';if(pin)live.select(id);
     if(!['direct','review','instant'].includes(mode.value))mode.value='direct'
    }
    media.close();context();prompt.focus()
@@ -405,7 +410,7 @@ window.taskDesk=(()=>{
   delete flow.dataset.rendered;
   if(active()&&!committing)refresh().catch(report)
  }
- return {sync,leave,forward,reference:refer,artTarget,invalidated,get writing(){return writing},get committing(){return committing},
+ return {sync,leave,prefill,forward,reference:refer,artTarget,invalidated,get writing(){return writing},get committing(){return committing},
   get sending(){return sending||reading||media.open},
   get hasDraft(){
    return reading||!!attachments.length||!!prompt.value.trim()||[...drafts].some(([id,draft])=>id!==key()&&(draft.text.trim()||draft.attachments.length))

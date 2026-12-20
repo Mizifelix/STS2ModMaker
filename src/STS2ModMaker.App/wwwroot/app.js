@@ -278,7 +278,7 @@ function editor(i){
  if(page==='monster')html+=moves(i);
  if(page==='encounter')html+=block('遭遇编队',sel('room','房间类型',['Monster','Elite','Boss'])+i.team.map((x,j)=>`<div class="row mt">${picker(path('team.'+j),'位置 '+(j+1),'monster','grow')}${controls(path('team'),j)}</div>`).join('')+(i.team.length<4?btn('member','添加成员','plus','thin mt'):'')+'<p class="hint mt">选择本地或原版怪物。编队按从左到右的顺序生成，最多 4 名。</p>');
  else html+='<div id="artwork">'+block(page==='monster'?'场景与贴图叠加':relic?'遗物图标':card?'卡面插画':potion?'药水图标':page==='character'?'选人立绘与头像':'事件插画',`<div class="dropPng row" data-drop="png">${icon('image')}<div class="grow"><b>拖入 PNG 换图</b><br><small>上限 4096 × 4096 · 保留原版路径</small></div>${btn('png','选图','','thin outline')}</div>`+picker(path('art'),page==='monster'?'通过结构检查的 NCreatureVisuals 场景':'引用游戏内资源','art')+
- `<div class="row wrap mt">${swappablePng.has(i)&&!i.png?btn('restorePng','恢复上张 PNG','image','thin outline'):''}${btn('png',i.png?'更换 PNG':'导入 PNG','image','thin')}${i.png?btn('exportPng','导出 PNG','deploy','thin')+btn('removePng','移除贴图','close','thin ghost'):''}<small>${i.png?'已嵌入工程':'尚无自定义贴图'}</small></div><p class="hint mt">${page==='monster'?'保留场景及定位节点，PNG 叠加在场景前方。':'PNG 优先于原版引用。仅自定义图片随 PCK 导出。'}</p>`);
+ `<div class="row wrap mt">${swappablePng.has(i)&&!i.png?btn('restorePng','恢复上张 PNG','image','thin outline'):''}${btn('drawArt','助手生成','spark','thin outline')}${btn('png',i.png?'更换 PNG':'导入 PNG','image','thin')}${i.png?btn('exportPng','导出 PNG','deploy','thin')+btn('removePng','移除贴图','close','thin ghost'):''}<small>${i.png?'已嵌入工程':'尚无自定义贴图'}</small></div><p class="hint mt">${page==='monster'?'保留场景及定位节点，PNG 叠加在场景前方。':'PNG 优先于原版引用。仅自定义图片随 PCK 导出。'}</p>`);
  if(page!=='encounter')html+='</div>';
  const extra=potion?fi('customOnUseCode','饮用后 · customOnUseCode（choiceContext, target）','area','wide mono'):card?fi('customOnPlayCode','打出后 · customOnPlayCode','area','wide mono')+fi('customOnUpgradeCode','升级时 · customOnUpgradeCode','area','wide mono'):relic?fi('customHookCode','触发后 · customHookCode','area','wide mono'):page==='encounter'?fi('customGenerateMonstersCode','替换 GenerateMonsters 方法体（需 return）','area','wide mono'):'';
  html+=`<details class="pane codeSlots"><summary>${icon('code')} 自定义 C# 扩展</summary><p class="hint mt mb">附加方法体在积木后执行；类成员可写字段及其他 override。</p>${fields(extra+fi('customUsings','额外 using 语句','area','wide mono')+fi('customExtraMembers','类成员与自定义虚方法','area','wide mono'))}</details>`;
@@ -620,10 +620,21 @@ async function save(){
  }else {shell();if(page==='home')workbench.home();say('已保存 '+(advanced?id:p.name))}
  return true
 }
+async function reviewedDeploy(){
+ const project=structuredClone(p);
+ const review=await api('deploymentReview',{project});
+ if(review.conflicts.length)throw Error(review.conflicts.join('\n'));
+ const actions=review.pause.map(name=>'停用：'+name);
+ if(review.resume)actions.push('恢复并更新：'+review.resume);
+ if(actions.length&&!confirm('部署 '+project.id+' 前需要切换以下清单：\n'+actions.join('\n')+
+    '\n停用会使该整包不再加载；仅重命名清单，保留 DLL 和 PCK。失败自动还原。确认继续？'))return '已取消，模组未改动';
+ if(JSON.stringify(project)!==JSON.stringify(p))throw Error('工程已变化，请重新构建。');
+ return api('deploy',{project,stamp:review.stamp})
+}
 async function deployNow(){
  if(busy)return;
  if(dirty||buildResult?.id!==p.id)return build(true);
- say(await post('deploy'))
+ say(await reviewedDeploy())
 }
 async function build(deploy=false){
  if(busy||!await save())return;
@@ -637,7 +648,7 @@ async function build(deploy=false){
  },450);
  try{
   buildResult=await post('build');buildLog=buildResult.log;
-  const message=buildResult.deployment||(deploy?await post('deploy'):'构建成功，可以部署到游戏');
+  const message=buildResult.deployment==='review'?await reviewedDeploy():buildResult.deployment||(deploy?await reviewedDeploy():'构建成功，可以部署到游戏');
   say(message)
  }
  catch(e){buildLog=await api('log');report(e)}
@@ -800,6 +811,7 @@ document.addEventListener('click',async ev=>{
  case 'pick':return pick(a,b);
  case 'pickOne':if(pickedKey.endsWith('.art')&&page!=='monster'&&i.png){swappablePng.set(i,i.png);i.png=''}set(pickedKey,picks[+a].v);modal.close();break;
  case 'clear':set(a,'');break;
+ case 'drawArt':return taskDesk.prefill('给'+({card:'卡牌',relic:'遗物',potion:'药水',event:'事件',character:'角色',monster:'怪物'})[i.kind]+' @'+i.id+' 生成并替换原创图片 PNG，','review');
  case 'png':{let image=await api('png');if(!image)return;i.png=image;break}
  case 'exportPng':{const dest=await api('exportPng',{project:{id:p.id,items:[i]}});if(dest)say(dest);return}
  case 'restorePng':i.png=swappablePng.get(i);swappablePng.delete(i);break;

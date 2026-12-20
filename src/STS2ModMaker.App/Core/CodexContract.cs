@@ -20,7 +20,10 @@ static class CodexContract
     // !required, #integer, %decimal, ?boolean, []list, :definition. Relic png is a symbolic reference only, never image bytes.
     static readonly Dictionary<string,string> Shapes=new()
     {
-        ["root"]="!reply modMetaPatch:meta upsertCards:card[] upsertPowers:sharedPower[] upsertRelics:relic[] upsertEvents:event[] upsertPotions:potion[] upsertCharacters:character[] upsertMonsters:monster[] upsertEncounters:encounter[] deleteItems:target[] focusTarget:target",
+        ["track"]="%duration ?loop frames:frame[]",
+        ["frame"]="%time %x %y %scale %angle %opacity ease",
+        ["ancient"]="!id name subtitle dialogue farewell ?replaceOriginal ?showAvatar boxColor textColor #boxOpacity #volume portraitMotion:track backgroundMotion:track",
+        ["root"]="!reply modMetaPatch:meta upsertCards:card[] upsertPowers:sharedPower[] upsertRelics:relic[] upsertEvents:event[] upsertPotions:potion[] upsertCharacters:character[] upsertMonsters:monster[] upsertEncounters:encounter[] upsertAncients:ancient[] deleteItems:target[] focusTarget:target",
         ["meta"]="name author version description ?affectsGameplay minGameVersion dependencies",
         ["target"]="!kind !id",
         ["card"]=common+logic+" desc descEn pool rarity type target #cost #costUp #upgradedCost keywords[] vars:variable[] effects:effect[] art ?replaceArt customOnPlayCode customOnUpgradeCode customPower:power",
@@ -45,7 +48,7 @@ static class CodexContract
         // Only include object definitions reachable from the requested mutation sections.
         var names=new HashSet<string>{"root","meta","target"};
         string root=string.Join(" ",Shapes["root"].Split(' ').Where(field=>!field.StartsWith("upsert") ||
-            field.StartsWith("upsertPowers:") && domains.Contains("power") || Sections.Any(k=>field.StartsWith(k.Key+":")&&domains.Contains(k.Value))));
+            field.StartsWith("upsertAncients:") || field.StartsWith("upsertPowers:") && domains.Contains("power") || Sections.Any(k=>field.StartsWith(k.Key+":")&&domains.Contains(k.Value))));
         void Visit(string shape)
         {
             foreach(var f in shape.Split(' ').Where(f=>f.Contains(':')))
@@ -273,6 +276,10 @@ static class CodexContract
         }
     }
 
+    internal static bool SelectedEdit(IEnumerable<ItemRef> selected,StudioEdit edit)=>
+        selected.Contains(new ItemRef(edit.Kind,edit.Id)) || edit.Kind=="project" && edit.LocalValue!=null &&
+        edit.Field.StartsWith("ancientScenes.") && selected.Contains(new ItemRef("ancient",edit.Field.Split('.')[1]));
+
     public static PatchResult Apply(Project original,string text,GameDecompiler game,bool allowDelete,ISet<ItemRef>? repairScope=null,ISet<ItemRef>? selected=null,string? request=null)
     {
         var root=Parse(text);
@@ -293,6 +300,24 @@ static class CodexContract
             Merge(data,meta);
             project=data.Deserialize<Project>(Json)!;
             if(Encode(project)!=Encode(original))changes.Add(new("settings",project.Id,project.Name,"修改"));
+        }
+        if(root["upsertAncients"] is JsonArray scenes)
+        foreach(var node in scenes)
+        {
+            var row=node!.AsObject();
+            string id=row["id"]!.GetValue<string>();
+            var key=new ItemRef("ancient",id);
+            if(id is not ("1" or "2" or "3") || selected!=null&&!selected.Contains(key) || repairScope!=null&&!repairScope.Contains(key) ||
+                changes.Any(c=>c.Kind=="ancient"&&c.Id==id))throw Bad("请检查先古章节或所选范围");
+            var old=project.AncientScenes.SingleOrDefault(s=>s.Act==int.Parse(id));
+            var data=JsonSerializer.SerializeToNode(old??new AncientScene{Act=int.Parse(id)},Json)!.AsObject();
+            row.Remove("id");
+            Merge(data,row);
+            var scene=data.Deserialize<AncientScene>(Json)!;
+            AncientAnimation.Check(scene);
+            if(old==null)project.AncientScenes.Add(scene);
+            else project.AncientScenes[project.AncientScenes.IndexOf(old)]=scene;
+            changes.Add(new("ancient",id,"第"+id+"章先古",old==null?"新增":"修改"));
         }
         if(root["upsertPowers"] is JsonArray powers)
         foreach(var n in powers)
@@ -413,7 +438,8 @@ static class CodexContract
             project.Items.Remove(old);
             changes.Add(new(key.Kind,key.Id,old.Zh,"删除"));
         }
-        ItemRef? focus=root["focusTarget"] is JsonNode dest?Target(dest):null;
+        ItemRef? focus=root["focusTarget"] is JsonNode dest?
+            dest["kind"]?.GetValue<string>()=="ancient"?dest.Deserialize<ItemRef>(Json):Target(dest):null;
         if(changes.Count>0)
         {
             int cardsBefore=project.Items.Count,powersBefore=project.Powers.Count;
@@ -424,7 +450,7 @@ static class CodexContract
                 throw Bad("修复范围外的引用或删除项仍被引用");
         }
         if(selected!=null)CheckSelection(original,project,selected,changes);
-        if(focus!=null && !(focus.Kind=="power"?project.Powers.Any(v=>v.Id==focus.Id):
+        if(focus!=null && !(focus.Kind=="ancient"?project.AncientScenes.Any(s=>s.Act.ToString()==focus.Id):focus.Kind=="power"?project.Powers.Any(v=>v.Id==focus.Id):
             project.Items.Any(i=>i.Id==focus.Id&&i.Kind==focus.Kind)))throw Bad("跳转目标不存在");
         ProjectStore.Check(project);
         if(changes.Count>0)_=new ModCodeGenerator(game,project).Generate(false);

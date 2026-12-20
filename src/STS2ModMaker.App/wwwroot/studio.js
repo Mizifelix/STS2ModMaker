@@ -82,7 +82,7 @@ function compactVars(i){
 }
 function quickArt(i){
  return `<div id="artwork"><div class="dropPng row" data-drop="png">${icon('image')}<div class="grow"><b>拖入图片换图</b><small>也可以直接拖到右侧预览</small></div>
- ${btn('png','选择图片','','thin outline')+btn('pick:'+path('art')+':art',page==='monster'?'原版场景':'原版插画','','thin')}
+ ${btn('drawArt','助手生成','spark','thin')+btn('png','选择图片','','thin outline')+btn('pick:'+path('art')+':art',page==='monster'?'原版场景':'原版插画','','thin')}
  ${swappablePng.has(i)&&!i.png?btn('restorePng','恢复','','thin'):''}${i.png?btn('removePng','','close','thin ghost','移除自定义图片'):''}</div></div>`
 }
 function outcomeEditor(i){

@@ -111,6 +111,7 @@ window.ancientStudio=(()=>{
          <span class="as-thumb">${icon(mark)}<img alt="" hidden draggable="false"></span>
          <span class="as-label"><b>${label}</b><small class="as-choose"></small></span>
         </button>
+        <button type="button" id="${id}Draw" class="thin" title="预填助手请求，发送后生成">生成</button>
         <button id="${id}Clear" type="button" class="as-clear" hidden aria-label="清除${label}" title="清除本章${label}">${icon('close')}</button>
        </div>`;
  function render(host,act){
@@ -395,6 +396,7 @@ window.ancientStudio=(()=>{
   opacity.oninput=()=>{write('boxOpacity',Number(opacity.value));styleBox()};
   show.onchange=()=>{write('showAvatar',show.checked);styleBox()};
   for(const {key,id,label,hint} of [...layers,boxLayer]){
+   find('#'+id+'Draw').onclick=()=>taskDesk.prefill('给'+chapter+'先古生成并替换'+(key==='avatar'?'头像':label)+' PNG，','review').catch(report);
    const button=find('#'+id);
    function paint(){
     const png=scene[key];

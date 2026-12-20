@@ -21,7 +21,7 @@ static class RelicIconTests
         Check(batch.Items.Length==27 && batch.Items.All(i=>i.Kind=="relic"),"聚焦不等于限定");
         Check(Plan(request,other)!.Items.Single()==second && Plan("第二章所有遗物生成图标")!.Items.Length==9,"所选与章节");
         Check(Plan("如何重做图标？")==null && Plan("改名称，不要换图标")==null &&
-            Plan("全部卡牌图标重做")==null && Plan("把剧情改成：为所有遗物生成图标")==null,"非执行语境");
+            Plan("全部卡牌图标重做") is {Media.Length:>0} cards && cards.Media.All(m=>m.Kind=="card") && Plan("把剧情改成：为所有遗物生成图标")==null,"非执行语境");
         var turn=new StudioTurn("",request,"review","relic",focus,[],false,"","running","",[]);
         var prompt=StudioPrompt.Compose(p,turn,[]);
         Check(batch.Items.All(i=>prompt.Contains(i.Id)) && !prompt.Contains("iVBOR"),"图标上下文");

@@ -13,6 +13,7 @@ static partial class AncientPlay
     internal sealed record ModCheck(string Stamp,string[] Mods,string[] Conflicts,string Pause,string Paused)
     {
         // Excludes the three files we replace. A consented rename keeps the same logical path.
+        internal string[] Copies {get;init;}=[];
         internal required string OtherStamp {get;init;}
     }
 
@@ -39,8 +40,13 @@ static partial class AncientPlay
     }
 
     // Read-only, including when mods does not yet exist. Only canonical paths can be switched.
-    internal static ModCheck InspectMods(string mods,string projectId)
+    internal static ModCheck InspectMods(string mods,string projectId)=>Scan(mods,projectId,false,true);
+
+    static ModCheck Scan(string mods,string projectId,bool installing,bool replaces)
     {
+        List<string> copies=[];
+        bool owner=false,special=false;
+        List<string> extra=[];
         Id(projectId);
         var cmp=StringComparer.OrdinalIgnoreCase;
         string own=Path.Combine(Bundle,Bundle+".json");
@@ -86,7 +92,7 @@ static partial class AncientPlay
                 if(node.ValueKind!=JsonValueKind.Object || !node.TryGetProperty("id",out var field) ||
                    field.ValueKind!=JsonValueKind.String || string.IsNullOrWhiteSpace(field.GetString()))
                 {
-                    if(target||off||File.Exists(dll)||File.Exists(pack))problems.Add("清单缺少有效 id："+rel);
+                    if(target||off||installing&&cmp.Equals(logical,current)||File.Exists(dll)||File.Exists(pack))problems.Add("清单缺少有效 id："+rel);
                     continue;
                 }
                 id=field.GetString()!;
@@ -107,18 +113,33 @@ static partial class AncientPlay
             if(target)
             {
                 if(!cmp.Equals(id,Bundle))problems.Add($"专包位置属于其他模组 {id}，拒绝覆盖：{rel}");
+                special=cmp.Equals(id,Bundle);
                 ownVersion=version;
                 continue;
             }
             versions.Add(version);
             if(cmp.Equals(id,Bundle))
             {
+                if(!installing)copies.Add(rel);
                 problems.Add($"先古专包 ID 重复：{rel}。只保留 {own}，请把副本移到 mods 之外。");
+                continue;
+            }
+            if(!installing && cmp.Equals(id,projectId))
+            {
+                if(cmp.Equals(logical,current))owner=true;
+                else extra.Add(rel);
+            }
+            if(installing && cmp.Equals(current,logical) && !cmp.Equals(projectId,id))
+                problems.Add($"目标目录属于 {id}，不能用 {projectId} 覆盖：{rel}");
+            if(installing && cmp.Equals(projectId,id) && !cmp.Equals(logical,current))
+            {
+                copies.Add(rel);
                 continue;
             }
             if(!ids.TryAdd(id,rel))problems.Add($"模组 ID 重复：{id}（{ids[id]} 和 {rel}）。请将多余版本移到 mods 外。");
             if(!off)others.Add($"{id} · {rel}");
             if(off && File.Exists(baseFile)){problems.Add($"原清单与暂停副本同时存在，拒绝覆盖：{current}");continue;}
+            if(installing && !off && (!replaces || cmp.Equals(projectId,id)))continue;
             bool hooks;
             try{hooks=usesDll && File.Exists(dll) && ReplacesAncients(dll,id);}
             catch(BadImageFormatException){problems.Add($"无法读取模组 DLL 元数据，请检查：{Path.ChangeExtension(rel,".dll")}");continue;}
@@ -131,9 +152,101 @@ static partial class AncientPlay
                 else pause=rel;
             }
         }
+        if(!installing)
+        {
+            if(!special)copies.Clear();
+            if(owner)copies.AddRange(extra);
+        }
         static string Digest(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
         string external=Digest(Encode(versions.Order(StringComparer.Ordinal)));
-        return new(Digest(Encode(new{projectId,ownVersion,external,pause,paused})),[..others],[..problems],pause,paused){OtherStamp=external};
+        return new(Digest(Encode(new{projectId,ownVersion,external,pause,paused})),[..others],[..problems],pause,paused){OtherStamp=external,Copies=[..copies]};
+    }
+
+    internal static string[] ParkCopies(string mods,string projectId,string stamp)
+    {
+        var check=InspectMods(mods,projectId);
+        if(check.Stamp!=stamp || check.Copies.Length==0)throw new IOException("清单已变化，请重新检查。");
+        var moved=new Stack<(string From,string To)>();
+        try
+        {
+            foreach(var name in check.Copies)
+            {
+                var path=Path.Combine(mods,name);
+                string backup=path+"."+Guid.NewGuid().ToString("N")+".off";
+                File.Move(path,backup);
+                moved.Push((path,backup));
+            }
+            if(InspectMods(mods,projectId).Conflicts.Length!=0)
+                throw new IOException("仍有其他冲突，已取消本次清单切换。");
+        }
+        catch
+        {
+            foreach(var pair in moved)File.Move(pair.To,pair.From);
+            throw;
+        }
+        return moved.Select(m=>Path.GetRelativePath(mods,m.To)).ToArray();
+    }
+
+    internal static string[] ParkDesktop(string projectId,string stamp)
+    {
+        using var lease=DeploymentLock();
+        StopIfRunning();
+        return ParkCopies(Path.Combine(Game,"mods"),projectId,stamp);
+    }
+
+    internal sealed record InstallReview(string Stamp,string[] Conflicts,string[] Pause,string Resume);
+    internal static InstallReview ReviewInstall(string mods,string id,bool replaces)
+    {
+        var check=Scan(mods,id,true,replaces);
+        var pause=check.Copies.ToList();
+        if(replaces && File.Exists(Path.Combine(mods,Bundle,Bundle+".json")))pause.Add(Path.Combine(Bundle,Bundle+".json"));
+        string stamp=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new{check.Stamp,id,replaces,pause,check.Paused}))));
+        return new(stamp,check.Conflicts,[..pause],check.Paused);
+    }
+
+    // Only names from a fresh scan are used; a client cannot supply paths to pause.
+    internal static async Task<string> SwitchInstall(string mods,BuildResult build,bool replaces,string stamp,string run,Action verify)
+    {
+        var id=Id(build.Id);
+        var review=ReviewInstall(mods,id,replaces);
+        if(review.Conflicts.Length!=0)throw new IOException(string.Join("\n",review.Conflicts));
+        if(stamp!=review.Stamp)throw new IOException("模组清单在确认后已变化，请重新部署。");
+        string dest=Path.Combine(mods,id);
+        var changes=new Stack<(string From,string To)>();
+        void Move(string from,string to)
+        {
+            File.Move(from,to);
+            changes.Push((from,to));
+        }
+        try
+        {
+            foreach(var rel in review.Pause)
+            {
+                string file=Path.Combine(mods,rel);
+                Move(file,file+"."+Guid.NewGuid().ToString("N")+".off");
+            }
+            if(review.Resume!="")
+            {
+                string file=Path.Combine(mods,review.Resume);
+                Move(file,file[..^PausedSuffix.Length]);
+            }
+            await ReplaceAndVerify(build,dest,run,()=>{
+                verify();
+                foreach(var f in build.Files)
+                    if(Hash(Path.Combine(dest,f.Name))!=f.Sha256)throw new IOException("部署校验失败："+f.Name);
+                var after=ReviewInstall(mods,id,replaces);
+                if(after.Conflicts.Length!=0 || after.Pause.Length!=0 || after.Resume!="")
+                    throw new IOException("部署后仍发现冲突，请重新检查。");
+                return Task.CompletedTask;
+            });
+        }
+        catch
+        {
+            foreach(var (from,to) in changes)File.Move(to,from);
+            throw;
+        }
+        return "已核验并部署："+dest+(review.Pause.Length==0?"":"；已停用清单（去掉 .随机编号.off 可恢复，勿同时启用同 ID）："+
+            string.Join("、",changes.Where(c=>c.To.EndsWith(".off")).Select(c=>c.To)));
     }
 
     static ModCheck ConfirmMods(string mods,string projectId,string stamp)

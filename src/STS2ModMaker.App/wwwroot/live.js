@@ -180,7 +180,7 @@ window.live=(()=>{
   progress={id:p.id,revision,phase:message.includes('一致')?'ok':'old',text:message};
   paint()
  }
- function reviewMods({mods,conflicts,pause,paused}){
+ function reviewMods({mods,conflicts,pause,paused,copies=[]}){
   const conflict=conflicts.length>0;
   openDialog(conflict?'模组冲突 · 已阻止替换':'替换并验证 · Steam',`
    <section id="modPreflight">
@@ -200,6 +200,7 @@ window.live=(()=>{
     ${conflict?'':'<p class="hint mt">取消不会保存工程、替换文件或启动 Steam。</p>'}
     <div class="row mt wrap">
      ${!conflict&&paused?'<button type="button" id="modRestore">恢复原包</button>':''}
+     ${conflict&&copies.length?'<button type="button" id="modPark">停用同 ID 副本并复查</button>':''}
      <button type="button" class="right" id="modCancel" autofocus>${conflict?'关闭':'取消'}</button>
      ${conflict?'':`<button type="button" id="modConfirm" class="primary" ${pause?'disabled':''}>保存、替换并启动 Steam</button>`}
     </div>
@@ -209,7 +210,13 @@ window.live=(()=>{
    const choose=value=>{if(modal.open){action=value;modal.close()}};
    modal.addEventListener('close',()=>resolve(action),{once:true});
    $('#modCancel').onclick=()=>choose('');
-   if(conflict)return;
+   if(conflict){
+    if(copies.length)$('#modPark').onclick=()=>{
+     if(confirm('保留标准位置的清单，仅停用下列同 ID 副本：\n'+copies.join('\n')+
+        '\n副本将不再加载。仅将副本清单改名为 .off，不删除 DLL 或 PCK；此操作独立生效，不会启动游戏。确认？'))choose('park')
+    };
+    return
+   }
    const submit=$('#modConfirm'),consent=$('#modPause');
    if(pause)consent.onchange=()=>{submit.disabled=!consent.checked};
    submit.onclick=()=>{
@@ -227,9 +234,18 @@ window.live=(()=>{
   deploying=true;
   try{
    paint();
-   const check=await api('ancientPreflight',{projectId:id});
+   let check=await api('ancientPreflight',{projectId:id});
    if(!stillCurrent())throw Error('当前工程或操作状态已改变，请重新检查。');
-   const action=await reviewMods(check);
+   let action=await reviewMods(check);
+   if(action==='park'){
+    if(!stillCurrent())throw Error('工程已变动，请重新检查。');
+    const paths=await api('ancientParkCopies',{projectId:id,modStamp:check.stamp});
+    say('已停用副本：'+paths.join('、'));
+    check=await api('ancientPreflight',{projectId:id});
+    if(!stillCurrent())throw Error('工程已变动，请重新检查。');
+    action=await reviewMods(check);
+    if(action==='park')throw Error('存在新副本，请重新检查。')
+   }
    if(!action)return;
    if(!stillCurrent())throw Error('工程已变动，请重新检查。');
    if(action==='restore'){

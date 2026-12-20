@@ -177,6 +177,7 @@ function motionForm(i){
  const assetBox=`<div id="artwork" data-motion-drop>
  <input type="file" hidden id="frameInput" accept="${rig?'.png,.atlas,.skel,.res,.tres,.spatlas,.spskel':'image/png'}" ${anim||rig?'multiple':''}>
  <button class="dropPng" data-framepick>${icon('image')}${rig?'选择或拖入骨骼资源包':anim?'拖入多张图片，或点此选帧':'拖入或选择'+slots[slot]}<small>${anim?'拖动排序 · '+images.length+' 帧':rig?'支持多文件':'透明底图片'}</small></button>
+ ${anim?'<div class="row wrap mt"><label>帧数 <input id="poseCount" type="number" min="3" max="24" value="9" style="width:72px"></label><button type="button" data-compose class="thin primary">生成'+actionNames[slot]+'帧</button><small>从立绘或已有帧生成 · 3–24 帧</small></div>':rig?'':'<button type="button" class="thin" data-drawpart>助手生成'+partNames[slot]+'</button>'}
  ${preview?'<div class="filmstrip">'+preview+'</div>':''}
  ${rig?'<p class="hint">导入与模板动作同名、依赖完整的骨骼资源。优先提供已导入的骨骼数据，游戏不支持原始加载时保留原版动作。舞台仅预览图片。</p>'+Object.keys(m.spine).map(s=>'<button class="thin" data-remove-rig="'+H(s)+'">'+H(s)+' ×</button>').join(''):''}</div>`;
  return `<div class="motionBox">
@@ -261,6 +262,21 @@ document.addEventListener('click',async e=>{
  if(!b||!$('#motionPlayer'))return;
  const i=current(),m=i.motion;
  if(b.slot){slot=b.slot;return render()}
+ if(b.drawpart!==undefined)return taskDesk.prefill('给角色 @'+i.id+' 生成并替换'+partNames[slot]+' PNG，','review').catch(report);
+ if(b.compose!==undefined){
+  const btn=e.target.closest('button'),action=slot,before=m.frames[action];
+  const source=()=>m.images.portrait||i.png||m.frames.idle?.[0]||m.frames[action]?.[0];
+  const png=source();
+  if(!png)return say('请先导入选人立绘、待机帧或当前动作的第一帧。',true);
+  if(before?.length&&!confirm('生成将替换当前「'+actionNames[action]+'」的 '+before.length+' 帧，其他动作不变。继续？'))return;
+  btn.disabled=true;
+  try{
+   const frames=await api('designFrames',{png,action,count:+$('#poseCount').value});
+   if(!btn.isConnected||current()!==i||m!==i.motion||action!==slot||before!==m.frames[action]||png!==source())return;
+   m.frames[action]=frames;persistSlot(i,action);render()
+  }catch(error){report(error)}finally{btn.disabled=false}
+  return
+ }
  if(b.framepick!==undefined)return $('#frameInput').click();
  if(b.folder){
   try{

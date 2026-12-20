@@ -9,13 +9,13 @@ window.workshopAI=(()=>{
  const usable=()=>connected||!!settings&&settings.protocol!=='codex-cli'&&(settings.hasApiKey||['127.0.0.1','localhost','[::1]'].includes(new URL(settings.baseUrl).hostname));
  const picker=$('#aiProfile');
  async function confirmIcons(id,text,focus,selected,all=false){
-  if(!/图标|配图|图案|换图|改图|生图|图片|画图|贴图|icon|绘制|重绘/i.test(text))return '';
+
   const {plan}=await call('iconPlan',{id,text,focus:focus||null,selected,all});
   if(!plan)return '';
   const n=plan.names.length,names=plan.names.slice(0,30).join('、')+(n>30?'…':'');
-  return confirm('生成 '+n+' 张遗物图标？\n\n'+names+'\n\n方案：'+plan.provider+
-    '\n将把要求和每件遗物的名称、效果分别交给生图服务，不发送原图或代码。'+
-    '\n仅替换图标（已有自定义图 '+plan.existing+' 件），不修改机制。'+
+  return confirm('生成 '+n+' 张素材图？\n\n'+names+'\n\n方案：'+plan.provider+
+    '\n将把要求和对应素材的名称、说明分别交给生图服务，不发送原图或代码。'+
+    '\n仅替换指定图片（已有自定义图 '+plan.existing+' 件），不修改机制。'+
     '\n预计调用 '+n+' 次，可能消耗额度或单独计费。整批成功后才提交，停止或失败也可能产生费用。')?plan.ticket:null
  }
  const eventRequest=text=>/^(?:新增|新建|添加|创建|制作)(?:一个)?事件/.test(text.trim());

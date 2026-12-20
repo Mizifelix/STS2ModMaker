@@ -72,6 +72,11 @@ window.sceneMotion=(()=>{
   const chips=Object.keys(presets).map(name=>button('preset:'+name,name)).join('');
   host.innerHTML='<div class="mv-toolbar">'+button('portrait','角色立绘')+button('background','背景')+
    '<i></i><span>一键动作</span>'+chips+button('reset','静止')+'<i></i>'+button('undo','撤销')+button('redo','重做')+'</div>'+
+   '<div class="mv-toolbar mv-compose"><span>生成轨道</span><select aria-label="动作风格" id="mvStyle">'+
+   ['自动','悬浮','呼吸','摇摆','推镜','横移','登场','震动'].map(v=>'<option>'+v+'</option>').join('')+'</select>'+
+   '<label>关键帧 <input id="mvCount" value="9" type="number" min="3" max="64"></label>'+
+   '<label>强度 <input id="mvStrength" value="1" type="number" min="0.1" max="3" step="0.1"></label>'+
+   button('compose','生成并播放','primary')+'<small>沿用下方时长与循环 · 可撤销</small></div>'+
    '<div class="mv-grid"><div class="mv-left"><div class="mv-stage"><img class="mv-background" alt="场景背景" draggable="false"><img class="mv-portrait" alt="先古立绘" draggable="false">'+
    '<span class="mv-empty"></span><div class="mv-safe">三选一显示区</div></div>'+
    '<div class="mv-controls">'+button('play','▶ 播放','primary')+button('begin','回开头')+
@@ -210,7 +215,7 @@ window.sceneMotion=(()=>{
    setPose({x:round(clamp(x,-125,125)),y:round(clamp(y,-125,125))},drag.first);drag.first=false
   };
   stage.onlostpointercapture=()=>drag=null;
-  host.onclick=e=>{
+  host.onclick=async e=>{
    e.stopPropagation();
    const btn=e.target.closest('button');if(!btn)return;
    if(btn.dataset.mark!==undefined)return seekTo(+btn.dataset.mark);
@@ -227,6 +232,17 @@ window.sceneMotion=(()=>{
     case 'undo':return history(undo,redo);
     case 'redo':return history(redo,undo);
     case 'reset':edit(track());return seekTo(0);
+    case 'compose':{
+     const before=scene[dest()],target=layer;
+     btn.disabled=true;
+     try{
+      const next=await api('designTrack',{layer,style:find('#mvStyle').value,count:+find('#mvCount').value,
+       strength:+find('#mvStrength').value,duration:t.duration,loop:t.loop});
+      if(!btn.isConnected||target!==layer||scene[dest()]!==before)return;
+      edit(next);seekTo(0);play()
+     }catch(error){report(error)}finally{btn.disabled=false}
+     return
+    }
     case 'preset':edit(structuredClone(presets[arg]));seekTo(0);return play()
    }
   };

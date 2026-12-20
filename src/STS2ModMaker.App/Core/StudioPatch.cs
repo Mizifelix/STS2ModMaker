@@ -74,6 +74,62 @@ static class StudioPatch
             foreach(var entry in obj)CheckArrays(entry.Value);
     }
 
+    static void Scene(JsonObject source,JsonObject target,StudioEdit edit,JsonNode? value)
+    {
+        if(edit.Id is not ("1" or "2" or "3"))throw new ArgumentException("请指定第一至第三章。");
+        int act=int.Parse(edit.Id);
+        if(edit.Field is "name" or "subtitle" or "dialogue" or "farewell" && value!=null)
+        {
+            PatchLayer(source,target,edit with{Field=$"ancientScenes.{act}.{edit.Field}",LocalValue=value.GetValue<string>()});
+            return;
+        }
+        if(!SceneDesign.Fields.Contains(edit.Field)||value==null)throw new ArgumentException("未知的先古字段："+edit.Field);
+        var rows=target["ancientScenes"]!.AsArray();
+        bool Match(JsonNode? n)=>n!["act"]!.GetValue<int>()==act;
+        var before=source["ancientScenes"]!.AsArray().SingleOrDefault(Match);
+        var now=rows.SingleOrDefault(Match);
+        var defaults=JsonSerializer.SerializeToNode(new AncientScene{Act=act},Json)!;
+        if(before!=null && now==null || !JsonNode.DeepEquals((before??defaults)[edit.Field],(now??defaults)[edit.Field]))
+            throw new InvalidOperationException("修改冲突：先古场景已被其他任务修改。");
+        if(now==null){now=defaults.DeepClone();rows.Add(now);}
+        now[edit.Field]=value;
+        if(edit.RemoveEmptyScene && JsonNode.DeepEquals(now,defaults))rows.Remove(now);
+    }
+
+    static void MotionSlot(JsonObject old,JsonObject current,StudioEdit edit)
+    {
+        var parts=edit.Field.Split('.');
+        string group=parts[1],slot=parts[2];
+        var prior=old["motion"];
+        var motion=current["motion"];
+        if(prior!=null&&motion==null || !JsonNode.DeepEquals(prior?[group]?[slot],motion?[group]?[slot]) ||
+            group=="frames" && motion!=null && motion["mode"]!.GetValue<string>()!="frames")
+            throw new InvalidOperationException("修改冲突：角色动作或素材已变化。");
+        var defaults=JsonSerializer.SerializeToNode(new CharacterMotion(),Json)!;
+        if(motion==null)current["motion"]=motion=defaults.DeepClone();
+        var items=motion[group]!.AsObject();
+        if(edit.LocalValue=="")items.Remove(slot);
+        else items[slot]=group=="frames"?JsonNode.Parse(edit.LocalValue!):JsonValue.Create(edit.LocalValue);
+        if(edit.RemoveEmptyScene && JsonNode.DeepEquals(motion,defaults))current["motion"]=null;
+    }
+
+    static IEnumerable<StudioEdit> MotionChanges(string id,JsonNode? from,JsonNode? to)
+    {
+        foreach(var group in new[]{"images","frames"})
+        foreach(var slot in (group=="frames"?CharacterAssets.Actions:CharacterAssets.Parts).Keys)
+        {
+            var value=to?[group]?[slot];
+            if(JsonNode.DeepEquals(from?[group]?[slot],value))continue;
+            string media=value==null?"":group=="frames"?value.ToJsonString(Json):value.GetValue<string>();
+            string summary=group=="frames"?Encode($"{CharacterAssets.Actions[slot]} · {value?.AsArray().Count??0} 帧"):PngSummary(media);
+            yield return new StudioEdit("character",id,"motion."+group+"."+slot,summary){LocalValue=media,RemoveEmptyScene=to==null};
+        }
+    }
+
+    static JsonObject Settings(AncientScene s)=>JsonSerializer.SerializeToNode(new {
+        s.ReplaceOriginal,s.ShowAvatar,s.BoxColor,s.TextColor,s.BoxOpacity,s.Volume,s.PortraitMotion,s.BackgroundMotion
+    },Json)!.AsObject();
+
     public static Project Apply(Project baseline,Project current,IReadOnlyList<StudioEdit> edits,bool allowDelete)
     {
         if(current.Id!=baseline.Id)throw new InvalidOperationException("当前工程已切换。");
@@ -81,7 +137,7 @@ static class StudioPatch
         var target=Tree(current);
         var originals=Index(source);
         var live=Index(target);
-        var grouped=edits.GroupBy(e=>(e.Kind,Id:e.Kind=="project" && e.Id==""?baseline.Id:Id(e.Id)));
+        var grouped=edits.GroupBy(e=>(e.Kind,Id:e.Kind=="project" && e.Id==""?baseline.Id:e.Kind=="ancient"?e.Id:Id(e.Id)));
         foreach(var group in grouped)
         {
             var (kind,id)=group.Key;
@@ -105,6 +161,10 @@ static class StudioPatch
                 CheckArrays(value);
                 bool deleting=field=="$delete";
                 if(deleting && (!allowDelete || value!=null))throw Bad();
+                if(kind=="ancient"){
+                    Scene(source,target,e,value);
+                    continue;
+                }
                 if(kind=="framework")
                 {
                     var files=target["framework"]!.AsObject();
@@ -146,7 +206,12 @@ static class StudioPatch
                     now.Parent!.AsArray().Remove(now);
                     continue;
                 }
-                if(field=="png" && kind=="relic" && e.LocalValue!=null)
+                if(kind=="character" && field.StartsWith("motion.") && e.LocalValue!=null)
+                {
+                    MotionSlot(old,now,e);
+                    continue;
+                }
+                if(field=="png" && kind is "relic" or "card" or "potion" or "character" or "event" or "monster" && e.LocalValue!=null)
                 {
                     if(!JsonNode.DeepEquals(old[field],now[field]))throw Conflict();
                     now[field]=e.LocalValue;
@@ -188,7 +253,9 @@ static class StudioPatch
                 }
                 continue;
             }
-            if(kind=="relic" && !JsonNode.DeepEquals(prior["png"],obj["png"]))
+            if(kind=="character")
+                foreach(var edit in MotionChanges(id,prior["motion"],obj["motion"]))yield return edit;
+            if(kind is "relic" or "card" or "potion" or "character" or "event" or "monster" && !JsonNode.DeepEquals(prior["png"],obj["png"]))
             {
                 var png=obj["png"]!.GetValue<string>();
                 yield return new StudioEdit(kind,id,"png",PngSummary(png)){LocalValue=png};
@@ -201,11 +268,16 @@ static class StudioPatch
         {
             var a=before.AncientScenes.SingleOrDefault(s=>s.Act==act);
             var b=after.AncientScenes.SingleOrDefault(s=>s.Act==act);
-            foreach(var (slot,from,to) in new[]{("name",a?.Name,b?.Name),("subtitle",a?.Subtitle,b?.Subtitle),("dialogue",a?.Dialogue,b?.Dialogue),("farewell",a?.Farewell,b?.Farewell),("avatar",a?.Avatar,b?.Avatar),("dialogueBox",a?.DialogueBox,b?.DialogueBox),("portrait",a?.Portrait,b?.Portrait),("background",a?.Background,b?.Background)})
+            var start=Settings(a??new AncientScene());
+            var end=Settings(b??new AncientScene());
+            foreach(var key in SceneDesign.Fields)
+                if(!JsonNode.DeepEquals(start[key],end[key]))
+                    yield return new StudioEdit("ancient",act.ToString(),key,end[key]!.ToJsonString(Json)){RemoveEmptyScene=b==null};
+            foreach(var (slot,from,to) in new[]{("voice",a?.Voice,b?.Voice),("farewellVoice",a?.FarewellVoice,b?.FarewellVoice),("name",a?.Name,b?.Name),("subtitle",a?.Subtitle,b?.Subtitle),("dialogue",a?.Dialogue,b?.Dialogue),("farewell",a?.Farewell,b?.Farewell),("avatar",a?.Avatar,b?.Avatar),("dialogueBox",a?.DialogueBox,b?.DialogueBox),("portrait",a?.Portrait,b?.Portrait),("background",a?.Background,b?.Background)})
             {
                 string value=to??"";
                 if((from??"")==value)continue;
-                yield return new StudioEdit("project",after.Id,$"ancientScenes.{act}.{slot}",slot is "portrait" or "background" or "avatar" or "dialogueBox"?PngSummary(value):Encode(value))
+                yield return new StudioEdit("project",after.Id,$"ancientScenes.{act}.{slot}",slot is "portrait" or "background" or "avatar" or "dialogueBox"?PngSummary(value):slot is "voice" or "farewellVoice"?Encode(value==""?"移除语音":"WAV 语音"):Encode(value))
                     {LocalValue=value,RemoveEmptyScene=b==null};
             }
         }
@@ -226,7 +298,7 @@ static class StudioPatch
     {
         (string,string,string) Slot(StudioEdit e)=>(e.Kind,e.Kind=="project"?before.Id:e.Id,
             e.Kind=="framework" || e.Field is "$add" or "$delete"?"":e.Field);
-        var slots=edits.Select(Slot).ToHashSet();
+        var slots=edits.Select(e=>e.Kind=="ancient" && e.Field is "name" or "subtitle" or "dialogue" or "farewell" ? ("project",before.Id,$"ancientScenes.{e.Id}.{e.Field}"):Slot(e)).ToHashSet();
         return Changes(after,before,true).Where(e=>slots.Contains(Slot(e))).ToArray();
     }
 }

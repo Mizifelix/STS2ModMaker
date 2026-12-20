@@ -80,9 +80,24 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
             if(last.Key!=Field("turn"))throw new InvalidOperationException("该任务已更新，请刷新。");
             if(route=="iconPreview" && last.State=="pending")
             {
-                var ids=last.Edits.Where(e=>e.Kind=="relic" && e.Field=="png").Select(e=>e.Id).ToHashSet();
-                return Read(id,last.Key,"candidate").Items.Where(i=>ids.Contains(i.Id) && i.Png!="")
-                    .Select(i=>new{name=i.Zh,png=i.Png}).ToArray();
+                var candidate=Read(id,last.Key,"candidate");
+                var previews=new List<object>();
+                foreach(var edit in last.Edits)
+                {
+                    var parts=edit.Field.Split('.');
+                    if(parts[0]=="ancientScenes" && SceneDesign.Layers.ContainsKey(parts[2]))
+                    {
+                        var m=Material.Scene(candidate,int.Parse(parts[1]),parts[2]);
+                        if(m.Previous!="")previews.Add(new{name=m.Name,png=m.Previous});
+                    }
+                    else if(edit.Field=="png"||parts[0]=="motion")
+                    {
+                        var item=candidate.Items.Single(i=>i.Id==edit.Id);
+                        var png=parts[0]=="png"?item.Png:parts[1]=="images"?item.Motion!.Images[parts[2]]:item.Motion!.Frames[parts[2]][0];
+                        if(png!="")previews.Add(new{name=item.Zh,png});
+                    }
+                }
+                return previews;
             }
             if(route=="stop" && jobs.TryGetValue(thread,out var job))
             {
@@ -187,7 +202,18 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
         try
         {
             Phase("正在本地解析");
-            var local=icons==null?AncientChat.Try(project,turn,images):null;
+            StudioAnswer? Design()
+            {
+                if(turn.Mode is not ("direct" or "review" or "instant")||turn.Reference!="")return null;
+                if(images.Length!=0)
+                {
+                    if(project.Items.Any(i=>i.Kind!="relic"&&turn.Text.Contains("@"+i.Id)))
+                        return Material.Attach(project,turn,images);
+                    return AncientChat.Try(project,turn,images)??Material.Attach(project,turn,images);
+                }
+                return SceneDesign.Copy(project,turn.Text,turn.Selected)??SceneDesign.Motion(project,turn.Text,turn.Focus,turn.Selected)??AncientChat.Try(project,turn,images);
+            }
+            var local=icons==null?Design():null;
             if(images.Length!=0 && local==null)
                 throw new ArgumentException("附图仅在本地处理，未识别完整指令。请分行写「幸运硬币图标换成图1」「第一章先古立绘换成图2」「第一章先古背景换成图3」，复杂效果请另发一条。整轮未改动。");
             if(icons==null)local??=AncientPlan.Try(project,turn,turns.SkipLast(1))??StudioFast.Try(project,turn,game);
@@ -214,6 +240,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
                 if(icons!=null)
                 {
                     answer=await icons.Generate(Phase,token);
+                    answer=SceneDesign.Finish(project,answer,turn.Text,turn.Focus,turn.Selected);
                     tokens=null;
                 }
                 if(answer==null)
@@ -224,7 +251,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
                 }
                 token.ThrowIfCancellationRequested();
                 if(turn.Mode=="chat" && answer.Edits.Length!=0)throw new InvalidDataException("仅对话模式已拒绝修改。");
-                if(turn.Selected.Length>0 && answer.Edits.Any(e=>!turn.Selected.Contains(new ItemRef(e.Kind,e.Id))))
+                if(turn.Selected.Length>0 && answer.Edits.Any(e=>!CodexContract.SelectedEdit(turn.Selected,e)))
                     throw new InvalidDataException("变更超出已勾选条目，未应用。");
                 final=turn with{State="answered",Reply=answer.Reply,Repairs=attempt,Local=local!=null,Tokens=tokens};
                 if(answer.Edits.Length==0)break;
@@ -248,6 +275,7 @@ sealed class StudioTasks(string folder,ProjectStore store,GameDecompiler game,IC
                     }
                 }
                 token.ThrowIfCancellationRequested();
+                final=final with{Reply=MechanicNote.Report(project,candidate,turn.Text,final.Reply,build)};
                 Write(Snapshot(project.Id,turn.Key,"base"),Encode(project));
                 Write(Snapshot(project.Id,turn.Key,"candidate"),Encode(candidate));
                 final=final with{State="pending",Edits=changes.Select(e=>e with{LocalValue=null}).ToArray(),Built=build};

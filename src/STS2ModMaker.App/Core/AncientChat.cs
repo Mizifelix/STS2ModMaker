@@ -116,7 +116,7 @@ static class AncientChat
                 {
                     var scene=Scene();
                     if(slot.StartsWith("对话框",StringComparison.Ordinal)){
-                        if(!scene.ReplaceOriginal)throw new ArgumentException("请先在本章开启整套替换。");
+                        if(!scene.ReplaceOriginal){scene.ReplaceOriginal=true;notes.Add($"第{act}章已开启整套替换");}
                         Unique(act+".dialogueBox");
                         scene.DialogueBox=images[n-1];
                         notes.Add($"第{act}章对话框 ← 图{n}");
@@ -125,6 +125,7 @@ static class AncientChat
                     if(slot.EndsWith("头像",StringComparison.Ordinal)){
                         Unique(act+".avatar");
                         scene.Avatar=images[n-1];
+                        scene.ShowAvatar=true;
                         notes.Add($"第{act}章头像 ← 图{n}");
                         continue;
                     }

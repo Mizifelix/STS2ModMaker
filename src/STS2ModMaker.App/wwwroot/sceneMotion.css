@@ -41,3 +41,8 @@
  .mv-right{grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:10px 18px}
  .mv-heading,.mv-right p{grid-column:1/-1}
 }
+
+.mv-toolbar.mv-compose{flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.mv-compose input{width:72px}
+.mv-compose label,.mv-compose select{width:auto;display:inline-flex;gap:6px;align-items:center}
+.mv-compose small{color:var(--muted)}
