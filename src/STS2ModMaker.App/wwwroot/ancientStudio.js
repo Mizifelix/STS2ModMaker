@@ -278,7 +278,7 @@ window.ancientStudio=(()=>{
    root.dataset.open=String(value);
    find('#sceneTools').hidden=!value;
    toggle.setAttribute('aria-expanded',String(value));
-   toggle.innerHTML=value?'收起'+icon('chevronUp'):'编辑场景'+icon('chevronDown');
+   toggle.innerHTML=value?'只看奖励'+icon('chevronUp'):'编辑场景'+icon('chevronDown');
    if(!value)stop()
   }
   function tab(key){

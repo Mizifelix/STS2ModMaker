@@ -64,6 +64,7 @@ function providerPanel(root,call,options,saved){
     </div>
     <div class="row profileFoot">
      ${button('probe',icon('refresh')+'测试连接','thin outline')}
+     ${button('testReply','实测回复','thin outline')}
      <output id="cfgResult" role="status"></output>
      <button data-ai="dismiss" class="thin ghost">返回对话</button>
      <button data-ai="saveSettings" class="primary">保存并启用</button>
@@ -76,6 +77,7 @@ function providerPanel(root,call,options,saved){
  function begin(){
   version++;list();notice('');
   $('[data-provider=probe]').disabled=!item;
+  $('[data-provider=testReply]').disabled=!item;
   $('[data-ai=saveSettings]').disabled=!item;
   $('#profileFields').scrollTop=0
  }
@@ -97,13 +99,12 @@ function providerPanel(root,call,options,saved){
   const proto=`<select id="cfg-protocol" ${p.id==='local'?'disabled':''}>${Object.entries(aiProtocols).map(([code,name])=>option(code,name,code===p.protocol)).join('')}</select>`;
   const keyField=`<div class="secret row">${field('key','',p.hasApiKey?'已保存 '+p.apiKeyMask+' · 留空保留':'本机地址可免填','password')}${button('clearKey','清除')}</div>`;
   const modelField=`<div class="row modelField">${field('model',p.model,isCli?'留空使用 CLI 默认模型':'填写或拉取模型名称（必填）')}
-    ${isCli?'':`<select hidden id="cfg-models" aria-label="拉取到的模型"></select>${button('models',icon('refresh')+'拉取模型','thin')}`}</div>`;
+    <select hidden id="cfg-models" aria-label="拉取到的模型"></select>${button('models',icon('refresh')+'拉取模型','thin')}${isCli?button('resetModel','恢复默认模型','thin'):''}</div>`;
   const fast=check('fastMode',isCli?'加速模式':'优先服务',p.fastMode);
   $('#profileFields').innerHTML=`<h2>${p.id?'方案配置':'新建方案'} <small>${p.id==='local'?'内置 · 自动定位本机助手':p.id===config.activeProfileId?'当前启用':'保存后即切换到此方案'}</small></h2>
    <div class="cfgGrid">
    ${label('方案名称',field('name',!advanced&&p.id==='local'&&p.name==='本机 Codex CLI'?'本机助手':p.name,'自定义显示名'))+label('接入协议',proto)}
-   ${isCli&&!advanced?`<details class="cfgMore both"><summary>本机程序与模型 · 自动定位</summary><div class="cfgGrid">${label('本机程序位置',field('path',p.codexPath,'本机助手程序'),'both')+label('模型名称',modelField,'both')}</div></details>`:
-    (isCli?label('本机程序位置',field('path',p.codexPath,'codex.exe 或 codex.cmd'),'both'):
+   ${(isCli?`<details class="cfgMore both" ${advanced?'open':''}><summary>本机程序位置 · 自动定位</summary>${label('本机程序位置',field('path',p.codexPath,'codex.exe 或 codex.cmd'),'both')}</details>`:
       label('接口地址',field('base',p.baseUrl,'https://…/v1'))+label('访问密钥',keyField))+label('模型名称',modelField,'both')}
    ${aiOpenAI(p.protocol)?label('图像模型 ID · 可选（留空不生图，调用可能单独计费）',field('imageModel',p.imageModel??'','需支持 /images/generations 返回 PNG · b64_json'),'both'):''}
    ${isCli?effort+label('空闲超时 · 秒（1–3600）',field('timeout',p.timeoutSeconds,'300','number'))+
@@ -131,8 +132,8 @@ function providerPanel(root,call,options,saved){
     stream:true,strictJson:true,fastMode:false,reasoningEffort:proto==='codex-cli'?'low':'none',timeoutSeconds:proto==='codex-cli'?300:isCli?120:num('timeout')??120});
    if(item.hasApiKey||item.hasExtraHeaders)notice('更换协议后请重新填写或清除凭据。')
   };
+  $('#cfg-models').onchange=e=>{if(e.target.value){$('#cfg-model').value=e.target.value;notice('已选择模型，请测试连接后保存。')}};
   if(!isCli){
-   $('#cfg-models').onchange=e=>{if(e.target.value)$('#cfg-model').value=e.target.value};
    $('#cfg-key').oninput=()=>clearKey=false;
    $('#cfg-headers').oninput=()=>clearHeaders=false
   }
@@ -157,6 +158,10 @@ function providerPanel(root,call,options,saved){
   switch(key){
    case 'edit':return edit(config.profiles.find(p=>p.id===a));
    case 'new':return presets();
+   case 'resetModel':
+    version++;$('#cfg-model').value='';$('#cfg-models').value='';$('#cfg-effort').value='none';
+    $('#cfg-effort').dispatchEvent(new Event('change'));$('#cfg-fastMode').checked=false;
+    notice('已恢复 CLI 默认模型和档位，关闭加速。点「保存并启用」后生效。');return;
    case 'preset':return preset(a);
    case 'copy':return edit({...item,id:'',name:item.name+' 副本',hasApiKey:false,apiKeyMask:'',hasExtraHeaders:false});
    case 'delete':{
@@ -169,8 +174,9 @@ function providerPanel(root,call,options,saved){
     el.value='';el.placeholder='保存时清除';notice('保存后生效');return
    }
   }
+  if(key==='testReply'&&!confirm('向当前填写的方案发送一条固定的 OK 测试，不传工程、不生图。可能消耗额度，继续吗？'))return;
   const seq=++version;b.disabled=true;
-  notice(key==='models'?'正在拉取模型…':'正在测试连接…');
+  notice(key==='models'?'正在拉取模型…':key==='testReply'?'正在实测文字回复…':'正在检查登录与模型目录…');
   try{
    const response=await call(key,{profile:readProfile()});
    if(seq!==version)return;
@@ -178,8 +184,8 @@ function providerPanel(root,call,options,saved){
     const list=$('#cfg-models');
     list.innerHTML=option('','选择模型',true)+response.map(id=>option(id,id,false)).join('');
     list.hidden=!response.length;
-    if(!val('model')&&response.length)$('#cfg-model').value=response[0];
-    notice(response.length?'已拉取 '+response.length+' 个模型':'服务未列出模型，可直接填写模型名称',response.length?'ok':'')
+    if(response.includes(val('model')))list.value=val('model');
+    notice(response.length?'已拉取 '+response.length+' 个模型，请选择后保存':'服务未列出模型，可直接填写模型名称',response.length?'ok':'')
    }else notice(response.label+' · '+response.latencyMs+' ms · '+response.detail,response.ok?'ok':'error')
   }catch(e){if(version===seq)notice(e.message,'error')}
   finally{b.disabled=false}

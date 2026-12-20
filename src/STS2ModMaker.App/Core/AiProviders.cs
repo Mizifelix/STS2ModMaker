@@ -12,7 +12,6 @@ record AiProbe(bool Ok,long LatencyMs,string Label,string Detail);
 sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
 {
     const string Chat="openai-chat",Responses="openai-responses",Claude="anthropic",Gemini="gemini";
-    const string TinyPrompt="Reply with the JSON object {\"reply\":\"ok\"} only.";
     static readonly string Schema=CodexContract.Schema();
     readonly string key=profile.Key();
     readonly Dictionary<string,string> headers=profile.Headers();
@@ -97,10 +96,28 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
         return text;
     }
 
-    JsonObject Payload(CodexSettings s,string prompt,int format,bool probe)
+    // Match only known upstream failure categories. Never echo the body, headers or request URI.
+    static void CheckModelError(string error,bool image=false)
     {
-        int? max=probe?32:profile.MaxTokens;
-        bool stream=!probe&&profile.Stream;
+        bool Has(string text)=>error.Contains(text,StringComparison.OrdinalIgnoreCase);
+        if(!image && (Has("reasoning_effort") || Has("reasoning.effort") || Has("reasoning effort")))
+            throw new InvalidDataException("模型拒绝当前思考档位。请在模型设置中改为「默认」，保存后重试。");
+        if(!image && Has("service_tier"))
+            throw new InvalidDataException("当前模型或账号不支持所选服务档位。请关闭快速模式，保存后重试。");
+        if(Has("model_not_found") || Has("model_unavailable") || Has("unsupported_model") ||
+           Has("invalid_model") || Has("model_not_supported") || Has("unknown model") ||
+           Has("模型不可用") || Has("模型不存在") || Has("无可用渠道") ||
+           Has("model") && (Has("does not exist") || Has("not available") || Has("no access") ||
+                            Has("do not have access") || Has("model not found") || Has("no available channel")))
+            throw new InvalidDataException(image
+                ?"图像模型不可用。请核对图像模型 ID、接口和账号访问权限。"
+                :"所选模型不可用。请在模型设置中拉取并选择可访问的文字模型，核对账号权限后重试。");
+    }
+
+    JsonObject Payload(CodexSettings s,string prompt,int format)
+    {
+        int? max=profile.MaxTokens;
+        bool stream=profile.Stream;
         if(Protocol==Gemini)
         {
             var config=new JsonObject();
@@ -120,14 +137,14 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
         if(Protocol==Claude)
         {
             body["max_tokens"]=max??8192;
-            if(!probe&&profile.ThinkingBudget is int budget)
+            if(profile.ThinkingBudget is int budget)
             {
                 body["thinking"]=new JsonObject{["type"]="enabled",["budget_tokens"]=budget};
                 body.Remove("temperature");
             }
             return body;
         }
-        if(!probe&&s.ReasoningEffort!="none")
+        if(s.ReasoningEffort!="none")
         {
             if(Protocol==Responses)body["reasoning"]=new JsonObject{["effort"]=s.ReasoningEffort};
             else body["reasoning_effort"]=s.ReasoningEffort;
@@ -158,7 +175,11 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
     }
     string Extract(JsonNode data)
     {
-        if(data["error"]!=null||Str(data["status"]) is "failed" or "cancelled")throw new InvalidDataException("上游返回生成错误，未使用该响应。");
+        if(data["error"]!=null||Str(data["status"]) is "failed" or "cancelled")
+        {
+            CheckModelError(data["error"]?.ToString()??"");
+            throw new InvalidDataException("上游返回生成错误，未使用该响应。");
+        }
         if(Str(data["status"])=="incomplete"||Str(data["stop_reason"])=="max_tokens"||
             Str(data["choices"]?.AsArray().FirstOrDefault()?["finish_reason"])=="length")
             throw new InvalidDataException("输出被截断，请提高最大输出或缩小批量范围。");
@@ -197,7 +218,10 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
                 var data=JsonNode.Parse(json)??throw new InvalidDataException("API 事件为空。");
                 string? type=Str(data["type"]);
                 if(data["error"]!=null||type is "error" or "response.failed" or "response.incomplete")
+                {
+                    CheckModelError(json);
                     throw new InvalidDataException("流式生成失败或已截断，请检查输出上限。");
+                }
                 if(Protocol==Chat)
                 {
                     var choice=data["choices"]?.AsArray().FirstOrDefault();
@@ -229,21 +253,23 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
         return result.ToString();
     }
 
-    async Task<string> Generate(HttpClient client,CodexSettings s,string prompt,Action<string> activity,CancellationToken ct,bool probe=false)
+    async Task<string> Generate(HttpClient client,CodexSettings s,string prompt,Action<string> activity,CancellationToken ct)
     {
-        int format=probe||Protocol==Claude?0:profile.OpenAI&&profile.StrictJson?2:1;
+        int format=Protocol==Claude?0:profile.OpenAI&&profile.StrictJson?2:1;
         while(true)
         {
-            using var req=Request(Payload(s,prompt,format,probe));
+            using var req=Request(Payload(s,prompt,format));
             using var response=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct);
             var content=response.Content;
             if(!response.IsSuccessStatusCode)
             {
-                if(format>0 && response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
+                if((int)response.StatusCode is 400 or 404 or 422 or 503)
                 {
                     await content.LoadIntoBufferAsync(1024*1024,ct);
                     var error=await content.ReadAsStringAsync(ct);
-                    if(Protocol==Gemini||new[]{"json_schema","json_object","response_format","text.format","json schema","json mode","response format","结构化输出"}.Any(k=>error.Contains(k,StringComparison.OrdinalIgnoreCase)))
+                    CheckModelError(error);
+                    if(format>0 && (int)response.StatusCode is 400 or 422 &&
+                       (Protocol==Gemini||new[]{"json_schema","json_object","response_format","text.format","json schema","json mode","response format","结构化输出"}.Any(k=>error.Contains(k,StringComparison.OrdinalIgnoreCase))))
                     {
                         format--;
                         activity(format==1?"上游不支持严格 Schema，改用 JSON 对象…":"上游不支持格式参数，改用提示词约束…");
@@ -279,8 +305,14 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
         return Send(async(http,ct)=>{
             using var request=Request(body,image:true);
             using var response=await http.SendAsync(request,ct);
-            if(!response.IsSuccessStatusCode)throw StatusError(response.StatusCode);
+            if(!response.IsSuccessStatusCode)
+            {
+                if((int)response.StatusCode is 400 or 404 or 422 or 503)
+                    CheckModelError(await response.Content.ReadAsStringAsync(ct),image:true);
+                throw StatusError(response.StatusCode);
+            }
             var root=JsonNode.Parse(await response.Content.ReadAsStringAsync(ct));
+            if(root?["error"] is {} error)CheckModelError(error.ToString(),image:true);
             if(root?["error"]!=null || root?["data"] is not JsonArray {Count:1} data ||
                 Str(data[0]?["b64_json"]) is not {Length:>0} png)
                 throw new InvalidDataException("图像接口未返回单张 PNG 的 b64_json，不会下载外部链接。");
@@ -295,27 +327,30 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
         return new(text,null);
     }
 
-    public Task<string[]> Models(CancellationToken token,bool probe=false)=>Send(async(http,ct)=>{
+    string ModelId(string id)=>Protocol==Gemini && id.StartsWith("models/",StringComparison.Ordinal)?id[7..]:id;
+
+    public Task<string[]> Models(CancellationToken token)=>Send(async(http,ct)=>{
         using var request=Request(null);
         using var response=await http.SendAsync(request,ct);
         if(!response.IsSuccessStatusCode)
         {
-            if(probe&&response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
-            {
-                if(profile.Model=="")throw new InvalidDataException("服务未提供模型列表，请填写模型后测试。");
-                await Generate(http,new CodexSettings{Model=profile.Model,FastMode=false},TinyPrompt,_=>{},ct,true);
+            // Some gateways allow generation but do not implement listing. Never send a billable POST here.
+            if(response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
                 return Array.Empty<string>();
-            }
             throw StatusError(response.StatusCode);
         }
         var data=JsonNode.Parse(await response.Content.ReadAsStringAsync(ct));
         var list=data?[Protocol==Gemini?"models":"data"] as JsonArray??throw new InvalidDataException("模型列表格式不匹配，请核对协议或手填模型 ID。");
-        return list.Select(x=>Str(x?[Protocol==Gemini?"name":"id"])??"").Select(s=>s.StartsWith("models/")?s[7..]:s)
+        return list.Select(x=>Str(x?[Protocol==Gemini?"name":"id"])??"").Select(ModelId)
             .Where(s=>s.Length>0).Select(CheckResponse).Distinct(StringComparer.Ordinal).Order().ToArray();
     },token);
     public async Task<CliStatus> Status(CodexSettings settings,CancellationToken token)
     {
-        var models=await Models(token,true);
-        return new(true,models.Length==0?"API 已连通":$"已连通 · {models.Length} 个模型");
+        var models=await Models(token);
+        if(settings.Model=="")return new(false,"未指定文字模型，请选择或手填模型 ID。未验证推理。");
+        if(models.Length==0)return new(true,"服务有响应但未提供模型列表，请核对地址和手填 ID。未验证推理。");
+        if(!models.Contains(ModelId(settings.Model),StringComparer.Ordinal))
+            return new(false,"服务有响应，但列表中没有所选文字模型。请拉取模型并重新选择，或向服务商核对自定义 ID。未验证推理。");
+        return new(true,$"已列出所选文字模型（共 {models.Length} 个）。未验证推理或生图。");
     }
 }

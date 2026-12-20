@@ -28,8 +28,10 @@
 #ancientHall #hallPlay:not(:disabled):hover{background:#ffe4ac;color:#18140b}
 #ancientHall #hallCheck{min-height:34px;padding:5px 9px;font-size:14px;color:var(--ah-mint);background:#162f36;border-color:#315358}
 #ancientHall .ah-acts,#ancientHall .ah-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ah-gap)}
-#ancientHall .ah-acts{margin-top:18px}
-#ancientHall .ah-acts button{position:relative;justify-content:flex-start;gap:14px;min-height:63px;padding:10px 20px;background:linear-gradient(105deg,#192638,#141e2d);border-color:var(--ah-line);border-radius:9px;color:#c8d5e4}
+#ancientHall .ah-acts{margin-top:12px}
+/* Trial is a decision view: show the choices directly below the chapter tabs. */
+#ancientHall #hallStudio:has(+ #hallBody #hallTrial){display:none}
+#ancientHall .ah-acts button{position:relative;justify-content:flex-start;gap:14px;min-height:50px;padding:7px 16px;background:linear-gradient(105deg,#192638,#141e2d);border-color:var(--ah-line);border-radius:9px;color:#c8d5e4}
 #ancientHall .ah-acts button[aria-pressed=true]{border-color:#b29357;background:radial-gradient(ellipse at 16% 120%,#b7883240,transparent 80%),linear-gradient(100deg,#3c342b,#252731);color:#ffe2a4;box-shadow:inset 0 0 0 3px #f5cd7909}
 #ancientHall .ah-acts button[aria-pressed=true]:after{content:"";position:absolute;height:7px;width:7px;transform:rotate(45deg);left:calc(50% - 4px);bottom:-4px;background:#f8d794;border:1px solid #886537;box-shadow:0 0 9px #ffd68947}
 #ancientHall .ah-numeral{display:grid;place-items:center;position:relative;width:35px;height:36px;font:700 22px/1 Georgia,serif;color:#97adc5}
@@ -58,8 +60,8 @@
 #ancientHall article:before{content:"";position:absolute;inset:-1px auto auto -1px;width:60px;height:1px;background:linear-gradient(90deg,transparent 12%,#8bb1a6 55%,transparent)}
 #ancientHall article[data-ready=false]{background:linear-gradient(140deg,#222938,#181e2b);border-style:dashed;border-color:#4c5362}
 #ancientHall article[data-ready=false]:before{display:none}
-#ancientHall .ah-top{margin-bottom:13px;align-items:center}
-#ancientHall .ah-top>div:not(.ah-seal){min-width:0;flex:1 1 100px}
+#ancientHall .ah-top{margin-bottom:10px;align-items:center;flex-wrap:wrap}
+#ancientHall .ah-top>div:not(.ah-seal,.thumb){min-width:min(100%,7em);flex:1 1 120px}
 #ancientHall [data-installed=true] .ah-top h3+span{color:var(--ah-mint)}
 #ancientHall .ah-top h3{font-size:19px;color:#fff1d7;letter-spacing:.025em}
 #ancientHall .ah-top h3+span{display:block;margin-top:3px;font-size:13px;color:var(--ah-sub)}
@@ -130,7 +132,7 @@
 }
 @container work (max-width:1100px) {
  #ancientHall .ah-acts button{gap:10px;padding-left:15px;padding-right:15px}
- #ancientHall .ah-top{gap:9px;flex-wrap:wrap}
+ #ancientHall .ah-top{gap:9px}
  #ancientHall .ah-top h3{font-size:17px}
  #ancientHall .ah-state{font-size:12px;padding:2px 5px}
  #ancientHall .ah-name p span{margin:0}
@@ -148,7 +150,7 @@
 @container work (max-width:755px) {
  #ancientHall .ah-name{flex:1 1 75%}
  #ancientHall .ah-modes{margin-right:auto}
- #ancientHall .ah-acts button{flex-direction:column;gap:2px}
+ #ancientHall .ah-acts button{justify-content:center;gap:7px;padding-inline:5px;white-space:nowrap}
  #ancientHall .ah-count{margin-left:0}
  #ancientHall .ah-numeral{display:none}
  #ancientHall .ah-summary{width:100%}
@@ -157,7 +159,7 @@
 @container work (max-width:590px) {
  #ancientHall .ah-grid{grid-template-columns:minmax(0,1fr)}
  #ancientHall .ah-acts{gap:6px}
- #ancientHall .ah-acts button{padding:7px 4px}
+ #ancientHall .ah-acts button{padding:7px 4px;flex-wrap:wrap;gap:2px 6px}
  #ancientHall .ah-hero .ah-crest{display:none}
  #ancientHall .ah-acts b{font-size:16px}
  #ancientHall .ah-modes button,#ancientHall #hallPreview,#ancientHall #hallPlay{font-size:13px;padding:5px 8px}

@@ -72,7 +72,7 @@ sealed class CliDeadline(int seconds)
     }
 }
 
-sealed class CodexCli(string folder) : ICodexClient,IIconGenerator
+sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
 {
     static readonly UTF8Encoding Utf8=new(false);
     readonly object schemaGate=new();
@@ -155,7 +155,7 @@ sealed class CodexCli(string folder) : ICodexClient,IIconGenerator
     {
         var lines=new StringBuilder();
         var (code,error)=await Pipe(probe,"",s=>lines.AppendLine(s),token);
-        if(code==0)return new(true,"已就绪");
+        if(code==0)return new(true,"CLI 已登录，未验证模型推理。");
         return new(false,(lines+error).Contains("not logged",StringComparison.OrdinalIgnoreCase)?LoginHint:$"Codex 登录检查失败（退出码 {code}）。请检查路径或在终端运行 codex login status。");
     }
 
@@ -273,6 +273,9 @@ sealed class CodexCli(string folder) : ICodexClient,IIconGenerator
                             usage.TryGetProperty("input_tokens",out var input) && usage.TryGetProperty("output_tokens",out var output))
                             tokens=input.GetInt64()+output.GetInt64();
                         Progress("已收到结构化答复");break;
+                    case "error":
+                        if(e.TryGetProperty("message",out var problemText) && problemText.ValueKind==JsonValueKind.String)problem=problemText.GetString()!;
+                        break;
                     case "turn.failed":
                         if(e.TryGetProperty("error",out var err)&&err.TryGetProperty("message",out var msg))problem=msg.GetString()!;
                         break;
@@ -285,7 +288,7 @@ sealed class CodexCli(string folder) : ICodexClient,IIconGenerator
             if(exit!=0||!File.Exists(path))
             {
                 string detail=problem.Length>0?problem:string.Join("\n",stderr.Split('\n').Where(x=>!x.StartsWith("WARNING:")).TakeLast(5)).Trim();
-                if(Regex.IsMatch(detail,"not logged|authentication required|unauthorized|401",RegexOptions.IgnoreCase))throw new InvalidOperationException(LoginHint);
+                if(FailureHint(detail) is {} hint)throw new InvalidOperationException(hint);
                 detail=Regex.Replace(detail,@"(?i)(bearer\s+|sk-)[^\s]+","[已隐藏]");
                 throw new InvalidOperationException($"Codex 未返回结果（退出码 {exit}）。请核对网络、模型、思考档位和快速模式。\n"+detail[..Math.Min(detail.Length,1000)]);
             }

@@ -15,6 +15,8 @@ static class WorkshopCheck
                 if(Resource(name).Length==0)throw new InvalidDataException(name);
             log.WriteLine("PASS embedded WebView2 loader and desktop assets");
             CliTimeoutTests.Run();
+            CliModelTests.Run(log);
+            ProviderCheckTests.Run(log).GetAwaiter().GetResult();
             log.WriteLine("PASS CLI progress/idle/total limits");
             TradeEventTests.Run();
             log.WriteLine("PASS two-option event, linked relic, price changes, incomplete/duplicate requests");

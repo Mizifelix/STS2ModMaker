@@ -89,13 +89,45 @@ sealed class CodexAssistant
         return status;
     }
 
+    // Deliberately separate from status/listing: only an explicit user action sends a prompt.
+    async Task<AiProbe> TestReply(JsonElement body)
+    {
+        var timer=Stopwatch.StartNew();
+        var draft=config.Draft(body);
+        draft.Check();
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(closing);
+        limit.CancelAfter(TimeSpan.FromSeconds(45));
+        var settings=config.Runtime(draft) with {
+            OutputSchema="""{"type":"object","properties":{"reply":{"type":"string"}},"required":["reply"],"additionalProperties":false}"""
+        };
+        try
+        {
+            var answer=await Provider(draft).Ask(settings,"Return only the JSON object {\"reply\":\"OK\"}. Do not use tools.",_=>{},limit.Token);
+            using var json=JsonDocument.Parse(answer.Text);
+            bool ok=json.RootElement.ValueKind==JsonValueKind.Object && json.RootElement.TryGetProperty("reply",out var field)
+                && field.ValueKind==JsonValueKind.String && field.ValueEquals("OK");
+            return new(ok,timer.ElapsedMilliseconds,ok?"文字实测通过":"格式不匹配",ok?"收到 OK · 未测试生图":"模型有响应，但没有返回指定的 JSON。");
+        }
+        catch(JsonException){return new(false,timer.ElapsedMilliseconds,"格式不匹配","模型有响应，但没有返回指定的 JSON。");}
+        catch(OperationCanceledException) when(!closing.IsCancellationRequested)
+        {return new(false,timer.ElapsedMilliseconds,"文字测试超时","等待超过 45 秒，请检查网络或降低思考强度。");}
+        catch(Exception e) when(e is ArgumentException or TimeoutException or InvalidOperationException or InvalidDataException)
+        {return new(false,timer.ElapsedMilliseconds,"文字实测失败",Summary(e));}
+    }
+
     async Task<AiProbe> Probe(JsonElement body)
     {
         var timer=Stopwatch.StartNew();
         try
         {
-            var status=await Check(config.Draft(body),true);
-            return new(status.Ready,timer.ElapsedMilliseconds,status.Ready?"连接成功":"连接失败",status.Label);
+            var draft=config.Draft(body);
+            var status=await Check(draft,true);
+            if(draft.Cli && status.Ready && client is CodexCli cli)
+            {
+                var settings=config.Runtime(draft);
+                status=CodexCli.CheckSelection(settings,await cli.Catalog(settings,closing));
+            }
+            return new(status.Ready,timer.ElapsedMilliseconds,status.Ready?"检查通过":"检查未通过",status.Label);
         }
         catch(Exception e) when(e is ArgumentException or TimeoutException or InvalidDataException or InvalidOperationException)
         {return new(false,timer.ElapsedMilliseconds,"连接失败",e.Message);}
@@ -158,11 +190,16 @@ sealed class CodexAssistant
                 var state=await Check(active,Flag("refresh"));
                 return new{settings=config.Runtime(active),connection=state,offlineTest=desktop==null};
             case "probe":return await Probe(body);
+            case "testReply":return await TestReply(body);
             case "models":
             {
                 var draft=config.Draft(body);
-                if(draft.Cli)throw new ArgumentException("CLI 模型请直接输入。");
                 draft.Check(false);
+                if(draft.Cli)
+                {
+                    if(client is not CodexCli cli)throw new InvalidOperationException("模拟环境没有本机模型目录。");
+                    return (await cli.Catalog(config.Runtime(draft),closing)).Select(c=>c.Id).ToArray();
+                }
                 return await ((HttpProvider)Provider(draft)).Models(closing);
             }
             case "saveProfile":
