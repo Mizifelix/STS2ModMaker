@@ -5,9 +5,9 @@ static class DesignTests
 {
     sealed class Paint:IIconGenerator
     {
-        public Task<string> GeneratePng(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token)
+        public Task<string> GeneratePng(CodexSettings settings,ImageBrief brief,Action<string> activity,CancellationToken token)
         {
-            if(prompt.Contains("对话框"))Check(prompt.Contains("4:1"),"wrong dialogue brief");
+            if(brief.Prompt.Contains("对话框"))Check(brief.Prompt.Contains("4:1"),"wrong dialogue brief");
             return Task.FromResult(Artwork.Card);
         }
     }
@@ -22,8 +22,86 @@ static class DesignTests
         Check(Encode(StudioPatch.Apply(next,next,undo,true))==Encode(p),"undo "+edits[0].Field);
         return next;
     }
+
+    static void Dialogue(TextWriter log)
+    {
+        var p=Decode<Project>("""{"id":"DialogueTest","ancientScenes":[{"act":1,"dialogue":"欢迎。"}]}""");
+        Check(p.AncientScenes.Single() is {BoxX:0,BoxY:0,BoxScale:100,BoxWidth:680,BoxHeight:76,TextPadX:26,TextPadY:14,
+            FontSize:24,AvatarSize:76,AvatarGap:12,AvatarX:0,AvatarY:0,ShowTitle:true,TitleX:0,TitleY:0,TitleScale:100},
+            "legacy dialogue defaults");
+        foreach(var (field,min,max) in new[]{("boxX",-80,80),("boxY",-85,45),("boxScale",40,200),
+            ("boxWidth",240,1500),("boxHeight",40,360),("textPadX",6,180),("textPadY",4,120),("fontSize",14,52),
+            ("avatarSize",28,320),("avatarGap",-160,240),("avatarX",-360,360),("avatarY",-360,360),
+            ("titleX",-60,60),("titleY",-45,65),("titleScale",30,180)})
+        {
+            StudioEdit Edit(int n)=>new("ancient","1",field,Encode(n));
+            var moved=Round(p,[Edit(min)]);
+            Round(p,[Edit(max)]);
+            try{StudioPatch.Apply(p,moved,[Edit(max)]);throw new Exception("overwrote "+field);}
+            catch(InvalidOperationException ex) when(ex.Message.Contains("冲突")){}
+            foreach(int invalid in new[]{min-1,max+1})
+            {
+                try{StudioPatch.Apply(p,p,[Edit(invalid)]);throw new Exception("accepted invalid "+field);}
+                catch(ArgumentException ex) when(ex.Message.Contains(field.StartsWith("title")?"大标题":"对话框")){}
+            }
+        }
+        var turn=new StudioTurn("","调整优化对话框位置 头像的话是这个图给我做这个角色头像","direct",
+            "ancients",new("ancient","1"),[],true,"","running","",[],HadPhoto:true,ImageCount:1);
+        string[] photos=[Artwork.Relic];
+        Check(ImageEdits.Direct(p,turn,photos)==null &&
+            SceneDesign.Pictures(p,"第一章生成独立头像并调整对话框位置",turn.Focus,[]).Length==0,"mixed edit became a picture-only job");
+        var fit=new ArtFit("cover","top",135);
+        var edits=ImageEdits.Resolve(p,[
+            new("ancient","1","boxX","-6.25"),new("ancient","1","boxY","4.5"),new("ancient","1","boxScale","88"),
+            new("project",p.Id,"ancientScenes.1.avatar",Encode("@img1")),
+            new("ancient","1","showAvatar","true"),new("ancient","1","avatarFit",Encode(fit))],photos);
+        var result=Round(p,edits);
+        var scene=result.AncientScenes.Single();
+        Check(scene is {BoxX:-6.25,BoxY:4.5,BoxScale:88,ShowAvatar:true} && scene.Avatar==photos[0] &&
+            scene.AvatarFit==fit && scene.DialogueBoxFit==new ArtFit(),"independent dialogue geometry and face crop");
+        var prompt=StudioPrompt.Compose(result,turn,[]);
+        Check(prompt.Contains("\"boxX\":-6.25")&&prompt.Contains("\"boxY\":4.5")&&prompt.Contains("\"boxScale\":88")&&
+            prompt.Contains("avatarFit")&&prompt.Contains("@img1")&&!prompt.Contains("iVBOR"),"dialogue context");
+        var newer=StudioPatch.Apply(p,p,[new("ancient","1","boxY","-12")]);
+        var merged=StudioPatch.Apply(p,newer,[edits[0]]);
+        Check(merged.AncientScenes.Single() is {BoxX:-6.25,BoxY:-12},"independent dialogue field merge");
+        var legacy=CodexContract.Apply(p,"""
+            {"reply":"调整","upsertAncients":[{"id":"1","boxX":-6.25,"boxY":4.5,"boxScale":88,
+            "boxWidth":900,"boxHeight":112,"textPadX":34,"textPadY":16,"fontSize":28,
+            "avatarSize":128,"avatarGap":-24,"avatarX":-3.5,"avatarY":2.75,
+            "showTitle":false,"titleX":3,"titleY":-21,"titleScale":75}]}
+            """,GameDecompiler.ForCheck());
+        var delta=StudioPatch.Diff(p,legacy.Project);
+        var layout=Round(p,delta);
+        Check(delta.Length==16 && Encode(layout)==Encode(legacy.Project),"upsertAncients geometry");
+        var restoreTitle=StudioPatch.Inverse(p,layout,delta.Where(e=>e.Field=="showTitle").ToArray());
+        var changed=StudioPatch.Apply(layout,layout,[new("ancient","1","avatarX","23.5")]);
+        Check(StudioPatch.Apply(layout,changed,restoreTitle).AncientScenes.Single() is
+            {ShowTitle:true,TitleScale:75,AvatarX:23.5,AvatarGap:-24},"title undo changed independent geometry");
+        var stageTurn=turn with{Text="把头像放大贴紧对话框左侧，把标题移开别挡脸",HadPhoto=false,ImageCount=0};
+        Check(FitRequest.Try(p,stageTurn)==null && AncientChat.Try(p,stageTurn,[])==null,"layout consumed as crop or attachment");
+        foreach(var request in new[]{stageTurn.Text,"第一章先古头像改成128px","修改头像间距为-24","把对话框改成900像素宽"})
+            Check(RelicIcons.Plan(p,request,stageTurn.Focus,[],false,new())==null,"layout became image job: "+request);
+        var context=StudioPrompt.Compose(layout,stageTurn,[]);
+        foreach(var e in delta)
+            Check(context.Contains("\""+e.Field+"\":"+e.Value) && SceneDesign.Guide.Contains(e.Field),"missing AI layout "+e.Field);
+        string source=AncientVisuals.Generate(layout);
+        foreach(string token in new[]{
+            "WorkshopAncientVisuals","[1] = new(","-6.25, 4.5, 88, 900, 112, 34, 16, 28, 128, -24, -3.5, 2.75, false, 3, -21, 75,",
+            "WorkshopDialogueArt","TextureRect.StretchModeEnum.Scale","holder.ClipContents = false","Container.SignalName.SortChildren",
+            "if (!box.HasMeta(originKey))","ApplyDialogueTransform(____dialogueContainer, design)","box.Position = origin + stage *",
+            "box.Scale = Vector2.One *","box.GetMeta(key).AsVector4()","CallDeferred()","design.AvatarSize, design.AvatarSize",
+            "avatar.ZIndex = 2","\"separation\", design.AvatarGap","icon.OffsetLeft = (float)design.AvatarX","icon.OffsetBottom = (float)design.AvatarY",
+            "design.BoxWidth, design.BoxHeight","design.TextPadX + 16","\"margin_bottom\", design.TextPadY","normal_font_size",
+            "mono_font_size","AddThemeFontSizeOverride(font, design.FontSize)","ShowNameBanner","____ancientNameBanner.Visible = false",
+            "ShowTitle: false","design.TitleX, (float)design.TitleY","design.TitleScale / 100.0"})
+            Check(source.Contains(token),"missing scene-only visual: "+token);
+        log.WriteLine("PASS dialogue: 16 layout defaults, bounds, merge/conflict, AI round-trip + single-field undo, avatar/photo, scene-only Godot scale/sort/padding/title generation");
+    }
+
     internal static void Run(TextWriter log)
     {
+        Dialogue(log);
         var p=Defaults.Showcase();
         var keeper=p.Items.Single(i=>i.Id=="Keeper");
         keeper.Motion=new(){Images={["portrait"]=Artwork.Relic}};

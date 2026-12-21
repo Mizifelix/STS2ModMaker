@@ -25,7 +25,7 @@ window.workGallery=(()=>{
  }
  function art(i){
   const local=i.png,reference=!local && i.art && !i.art.endsWith('/beta.tres');
-  return `<span class="wgArt"${reference?' data-art="'+H(i.art)+'"':''}>${local?'<img loading="lazy" alt="" src="data:image/png;base64,'+H(local)+'">':engraving(i.kind)}</span>`
+  return `<span class="wgArt"${reference?' data-art="'+H(i.art)+'"':''}>${local?'<img data-fit-item="'+H(i.id)+'" loading="lazy" alt="" src="data:image/png;base64,'+H(local)+'">':engraving(i.kind)}</span>`
  }
 
  function values(i){
@@ -53,10 +53,11 @@ window.workGallery=(()=>{
  }
  function tile(row,selected,plus){
   const {i,n}=row,story=i.kind==='event';
-  return `<button class="wgTile" data-gallery-item="${n}" aria-pressed="${n===selected}" title="${H(name(i))}">
+  return `<article class="wgCard" data-index="${n}">${pickBox(i,n)}${deleteButton(i,n)}
+   <button class="wgTile" data-gallery-item="${n}" aria-pressed="${n===selected}" title="${H(name(i))}">
    ${art(i)}${i.kind==='card'?'<span class="wgPrice">'+cost(i,plus)+'</span>':''}
    <span class="wgTileInfo"><strong>${H(name(i))}${plus?' +':''}</strong><small>${H(traits(i).slice(0,story?4:2).join(' · '))}</small>
-   <span class="wgExcerpt">${description(i,story?i.pages[0]?.text:i.desc,plus)||'尚未填写描述'}</span></span></button>`
+   <span class="wgExcerpt">${description(i,story?i.pages[0]?.text:i.desc,plus)||'尚未填写描述'}</span></span></button></article>`
  }
  function mechanics(i,plus){
   const isCard=i.kind==='card',map=values(i),keys=vars(i);
@@ -150,18 +151,21 @@ window.workGallery=(()=>{
     ${empty?'<button id="galleryImport" class="wgPrimary">加入工程</button>':'<button id="galleryEdit" class="wgPrimary">进入编辑</button>'}
    </div>
    <div class="wgDetailScroll">
-    <div class="wgCover">${!empty?'<button id="galleryArt" title="点选 PNG 或拖放到这里，立即显示，不自动保存">'+icon('image')+(kind==='relic'?'换图标':'换插画')+'</button>':''}${art(i)}${card?'<span class="wgPrice">'+cost(i,plus)+'</span>':''}</div>
+    <div class="wgCover">${!empty?'<button id="galleryArt" title="点选 PNG 或拖放到这里，自动适配并保存">'+icon('image')+(kind==='relic'?'换图标':'换插画')+'</button>':''}${art(i)}${card?'<span class="wgPrice">'+cost(i,plus)+'</span>':''}</div>
     <div class="wgNotes"><div class="wgTraits">${traits(i).map(t=>stat(t)).join('')}</div>
      ${event?story(i,screen):mechanics(i,plus)}
     </div></div>`;
    if(!empty){
     const box=panel.querySelector('.wgCover');
+    box.insertAdjacentHTML('afterend','<div class="fitBar"></div>');
+    autoFit.item(panel.querySelector('.fitBar'),i);
     async function swap(files){
      if(busy||workshopAI.running||taskDesk.committing)return say('请等当前构建或写入完成');
      try{
       const png=files?await ancientStudio.readPng(files):await api('png');
       if(!png||!box.isConnected||selected.i!==i||!p.items.includes(i))return;
-      i.png=png;dirty=true;buildResult=null;status();list(false);say('已更换「'+name(i)+'」的图片，Ctrl+S 保存')
+      i.png=png;i.artFit=autoFit.standard();dirty=true;buildResult=null;status();list(false);
+      if(await save(true))say('已适配并保存「'+name(i)+'」的图片')
      }catch(e){report(e)}
     }
     panel.querySelector('#galleryArt').onclick=()=>swap();
@@ -175,7 +179,8 @@ window.workGallery=(()=>{
    const matches=text=>terms.every(t=>text.includes(t));
    const source=empty?originals.filter(m=>matches([m.zh,m.en,m.name,...(m.eventInfo?.tags||[])].join(' ').toLowerCase())):
     rows.filter(row=>(!filter.value||row.tags.includes(filter.value))&&matches(row.query));
-   const shown=source.slice(offset,offset+pagesize);
+   // Only the read-only game library is paginated. Dragging can reach the last project item.
+   const shown=empty?source.slice(offset,offset+pagesize):source;
    if(!empty&&!shown.includes(selected)){selected=shown[0];screen=0}
    $('#galleryCount').textContent=source.length+' '+unit;
    grid.innerHTML=shown.map(row=>{
@@ -185,7 +190,7 @@ window.workGallery=(()=>{
      <span><b>${H(row.zh)}</b><small>${H(info?info.pages+' 屏 · '+info.choices+' 个选项':row.en||row.name)}</small></span>${icon('chevronUp')}</button>`
    }).join('')||'<div class="wgNone">没有匹配项。<button data-gallery-reset>清除筛选</button></div>';
    const pager=root.querySelector('.wgPager');
-   pager.innerHTML=source.length<=pagesize?'':`<button data-gallery-shift="-1" ${offset===0?'disabled':''}>上一页</button><span>${offset/pagesize+1} / ${Math.ceil(source.length/pagesize)}</span><button data-gallery-shift="1" ${offset+pagesize>=source.length?'disabled':''}>下一页</button>`;
+   pager.innerHTML=!empty||source.length<=pagesize?'':`<button data-gallery-shift="-1" ${offset===0?'disabled':''}>上一页</button><span>${offset/pagesize+1} / ${Math.ceil(source.length/pagesize)}</span><button data-gallery-shift="1" ${offset+pagesize>=source.length?'disabled':''}>下一页</button>`;
    if(reset)grid.parentElement.scrollTop=0;
    detail();mountThumbs()
   }

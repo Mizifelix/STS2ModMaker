@@ -56,7 +56,7 @@ static class AncientAnimation
             {
                 if(track.Frames.Count==0)continue;
                 var frames=track.Frames.Select(f=>$"new Key({Num(f.Time)},{Num(f.X)},{Num(f.Y)},{Num(f.Scale)},{Num(f.Angle)},{Num(f.Opacity)},\"{f.Ease}\")");
-                branches.Add($"        if(act=={s.Act} && portrait=={Bool(actor)}) Animate(node, {Num(track.Duration)}, {Bool(track.Loop)}, [{string.Join(",",frames)}]);");
+                branches.Add($"        if(act=={s.Act} && portrait=={Bool(actor)}) Animate(node, portrait, {Num(track.Duration)}, {Bool(track.Loop)}, [{string.Join(",",frames)}]);");
             }
         }
         return $$"""
@@ -71,7 +71,7 @@ static class AncientAnimation
             {{string.Join("\n",branches)}}
                 }
 
-                private static void Animate(TextureRect node,float seconds,bool loop,Key[] keys)
+                private static void Animate(TextureRect node,bool portrait,float seconds,bool loop,Key[] keys)
                 {
                     var parent=node.GetParent<Control>();
                     var origin=new Vector2(node.AnchorLeft,node.AnchorTop);
@@ -85,9 +85,19 @@ static class AncientAnimation
                         float t=a.At==b.At?0f:Mathf.Clamp((now-a.At)/(b.At-a.At),0f,1f);
                         t=a.Ease switch { "smooth"=>t*t*(3f-2f*t), "in"=>t*t, "out"=>t*(2f-t), "hold"=>0f, _=>t };
                         node.PivotOffset=node.Size*0.5f;
-                        node.Position=parent.Size*(origin+new Vector2(Mathf.Lerp(a.X,b.X,t),Mathf.Lerp(a.Y,b.Y,t))*0.01f);
-                        node.Scale=Vector2.One*(Mathf.Lerp(a.Scale,b.Scale,t)*0.01f);
+                        var shift=parent.Size*new Vector2(Mathf.Lerp(a.X,b.X,t),Mathf.Lerp(a.Y,b.Y,t))*0.01f;
+                        node.Position=parent.Size*origin+shift;
                         node.RotationDegrees=Mathf.Lerp(a.Angle,b.Angle,t);
+                        float scale=Mathf.Lerp(a.Scale,b.Scale,t)*0.01f;
+                        if(!portrait && node.Size.X>0f && node.Size.Y>0f)
+                        {
+                            // Bound all four viewport corners in the rotated layer's local space.
+                            float w=node.Size.X,h=node.Size.Y,c=Mathf.Cos(node.Rotation),s=Mathf.Sin(node.Rotation);
+                            float x=(Mathf.Abs(c)*w+Mathf.Abs(s)*h+2f*Mathf.Abs(c*shift.X+s*shift.Y))/w;
+                            float y=(Mathf.Abs(s)*w+Mathf.Abs(c)*h+2f*Mathf.Abs(c*shift.Y-s*shift.X))/h;
+                            scale=Mathf.Max(scale,Mathf.Max(x,y));
+                        }
+                        node.Scale=Vector2.One*scale;
                         node.SelfModulate=new Color(1f,1f,1f,Mathf.Lerp(a.Opacity,b.Opacity,t)*0.01f);
                     }
                     node.Resized+=()=>Paint(last);

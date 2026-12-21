@@ -73,6 +73,11 @@ static class Workspace
         }
         Game = selected;
         if (configured!=Game) Write(config,Game);
+        InitWebView();
+    }
+
+    internal static void InitWebView()
+    {
         var folder = Directory.CreateDirectory(Cache("native")).FullName;
         var loader = Path.Combine(folder,"WebView2Loader.dll");
         byte[] bytes = Resource("WebView2Loader.dll");
@@ -81,7 +86,7 @@ static class Workspace
     }
 }
 
-sealed class ChildRunner(CancellationToken stop)
+sealed class ChildRunner(CancellationToken stop,CliProcessGroup? group=null)
 {
     public Task<string> Run(string exe, string cwd, params string[] args) => Run(CancellationToken.None,exe,cwd,args);
     public async Task<string> Run(CancellationToken task,string exe,string cwd,params string[] args)
@@ -93,6 +98,12 @@ sealed class ChildRunner(CancellationToken stop)
         foreach (var arg in args) info.ArgumentList.Add(arg);
         token.ThrowIfCancellationRequested();
         using var p = Process.Start(info)!;
+        try{group?.Attach(p);}
+        catch
+        {
+            if(!p.HasExited)p.Kill(true);
+            throw;
+        }
         Workspace.Track(p.Id);
         using var cancel = token.Register(()=> { if (!p.HasExited) p.Kill(true); });
         var stdout = p.StandardOutput.ReadToEndAsync();

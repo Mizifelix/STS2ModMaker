@@ -25,6 +25,7 @@ sealed partial class GameDecompiler(ChildRunner child)
     public string[] Events { get; private set; } = [];
     public List<Loc> Locales { get; private set; } = [];
     IndexFile index = null!;
+    internal static GameDecompiler ForCheck()=>new(new ChildRunner(CancellationToken.None)){index=new("offline",[],[])};
     readonly SemaphoreSlim mutex = new(1);
     static readonly string file = Cache("game_index.json");
     static readonly Dictionary<string,string> kinds = new() {
@@ -200,6 +201,7 @@ sealed partial class GameDecompiler(ChildRunner child)
     public Model Resolve(string kind,string name) => Models.SingleOrDefault(x=>x.Kind==kind && x.Name==name)
         ?? throw new ArgumentException($"索引中没有 {kind} / {name}");
     public object Catalog() => new {
+        ancientTemplates=Presets.Select(t=>new{t.Id,t.Zh}),
         models=Models.Select(m=> new{m.Kind,m.Name,m.Full,m.Zh,m.En,m.Doc,m.Values,m.Art,eventInfo=Describe(m)}),
         potions=Potions,characters=Characters,templates=Playable,scenes=Scenes,cards=Cards,relics=Relics,events=Events,paths=Archive.Entries.Count,locales=Locales.Count,
         counts=Models.GroupBy(m=>m.Kind).ToDictionary(x=>x.Key,x=>x.Count())

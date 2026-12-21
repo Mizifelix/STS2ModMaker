@@ -1,20 +1,23 @@
 'use strict';
-// The desk, editors and assistant share p. Keep only a disk revision and display selections here.
+// The revision always describes baseProject, not the editor's unsaved working tree.
 window.live=(()=>{
  const bar=$('#liveBar'),syncBtn=$('#liveSync');
- let bound='',revision='',saving=false,checking=false,issue='',missing=false,deploying=false,progress=null;
+ let bound='',revision='',baseProject,saving=false,checking=false,issue='',missing=false,deploying=false,progress=null;
  let act=1,selected='',change=null,closed=false;
  const chapterOf=i=>Number(i?.id.match(/^Ancient([123])_/)?.[1]||0);
  const pool=n=>p.items.filter(i=>i.kind==='relic'&&chapterOf(i)===n);
  const takesChapter=n=>pool(n).filter(i=>i.rarity==='Ancient'&&!i.preConditionSummary?.startsWith('待实现：')&&(i.hook!=='Custom'||(i.customExtraMembers+i.customHookCode).trim())).length>=3;
  const title=n=>['','第一章','第二章','第三章'][n];
- const labelsFor={portrait:'立绘',background:'背景',name:'先古名称',replaceOriginal:'整套替换',subtitle:'称号',avatar:'地图小图标',dialogueBox:'对话框底图',boxColor:'框色',textColor:'字色',boxOpacity:'框透明度',showAvatar:'发言图标',dialogue:'开场台词',farewell:'选后台词',voice:'开场语音',farewellVoice:'选后语音',volume:'音量',portraitMotion:'立绘动画',backgroundMotion:'背景动画'};
+ const labelsFor={backgroundFit:'背景适配',portraitFit:'立绘适配',dialogueBoxFit:'对话框适配',avatarFit:'头像适配',portrait:'立绘',background:'背景',name:'先古名称',replaceOriginal:'整套替换',subtitle:'称号',avatar:'地图小图标',dialogueBox:'对话框底图',boxColor:'框色',textColor:'字色',boxOpacity:'框透明度',boxX:'横向位置',boxY:'纵向位置',boxScale:'气泡大小',
+  boxWidth:'框宽',boxHeight:'框高',textPadX:'文字水平内距',textPadY:'文字垂直内距',fontSize:'台词字号',
+  avatarSize:'头像大小',avatarGap:'头像间距',avatarX:'头像横向微调',avatarY:'头像纵向微调',
+  showTitle:'显示标题',titleX:'标题横向位置',titleY:'标题纵向位置',titleScale:'标题大小',showAvatar:'发言图标',dialogue:'开场台词',farewell:'选后台词',voice:'开场语音',farewellVoice:'选后语音',volume:'音量',portraitMotion:'立绘动画',backgroundMotion:'背景动画'};
  const image=(png,cls,alt)=>'<img class="'+cls+'" alt="'+H(alt)+'" src="data:image/png;base64,'+H(png)+'">';
- function bind(id,key){
-  bound=id;revision=key;issue='';missing=false;window.legacyMergeWarning=''
+ function bind(id,key,snapshot=captureData(p)){
+  bound=id;revision=key;baseProject=snapshot;issue='';missing=false
  }
  function reset(id,key){
-  bind(id,key);act=1;selected='';change=null;progress=null;closed=false
+  bind(id,key);act=1;selected='';change=null;progress=null;closed=false;pendingView=null
  }
  function select(id,reason){
   selected=id;
@@ -39,16 +42,17 @@ window.live=(()=>{
    if(!prev){changes.push({item,fields:['新增']});continue}
    const fields=[];
    if(prev.png!==item.png)fields.push('图标');
+   if(!sameData(prev.artFit,item.artFit))fields.push('画幅适配');
    if(prev.zh!==item.zh)fields.push('名称');
    if(prev.desc!==item.desc)fields.push('说明');
    if(prev.customExtraMembers!==item.customExtraMembers||prev.customHookCode!==item.customHookCode)fields.push('机制');
    if(prev.cost!==item.cost)fields.push('费用 '+prev.cost+' → '+item.cost);
-   if(fields.length||JSON.stringify(prev)!==JSON.stringify(item))
+   if(fields.length||!sameData(prev,item))
     changes.push({item,fields:fields.length?fields:['内容'],old:prev.desc!==item.desc?prev.desc:''})
   }
   for(const n of [1,2,3]){
    const prev=before.ancientScenes.find(s=>s.act===n),next=after.ancientScenes.find(s=>s.act===n);
-   const fields=Object.keys(labelsFor).filter(k=>k.endsWith('Motion')?JSON.stringify(prev?.[k])!==JSON.stringify(next?.[k]):(prev?.[k]??'')!==(next?.[k]??'')).map(k=>labelsFor[k]);
+   const fields=Object.keys(labelsFor).filter(k=>k.endsWith('Motion')||k.endsWith('Fit')?!sameData(prev?.[k],next?.[k]):(prev?.[k]??'')!==(next?.[k]??'')).map(k=>labelsFor[k]);
    if(fields.length)scenes.push({act:n,fields})
   }
   const first=changes.find(c=>c.item.kind==='relic'&&chapterOf(c.item))||changes[0];
@@ -57,60 +61,120 @@ window.live=(()=>{
   if(changes.length>1)fields.push('共 '+changes.length+' 项');
   selected=first?.item.id||'';act=n;closed=false;
   change={reason,act,id:selected,fields,old:first?.old};
-  if(page==='ancients'&&(scenes.length||chapterOf(first?.item)))ancientHall.openAct(n)
+  if(page==='ancients'&&!editing()&&(scenes.length||chapterOf(first?.item)))ancientHall.openAct(n)
  }
- function accept(result,reason,undo=false){
-  const prev=current(),next=result.project;
-  note(p,next,reason);workbench.changed(p,next,undo,reason);
-  bind(next.id,result.revision);p=next;activeProject=p.id;dirty=false;buildResult=null;buildLog='';
+ // Apply incoming fields in place. Slider handlers, open image pickers and deletion
+ // undo steps retain references to their rows even when siblings are added/removed.
+ function mergeTree(base,local,disk,field){
+  if(local===disk||base===disk)return local;
+  if(!local||!disk||typeof local!=='object'||typeof disk!=='object')
+   return sameData(local,base)?disk:local;
+  if(Array.isArray(local)){
+   if(field==='hiddenAncientTemplates')
+    return [...disk.filter(id=>!base.includes(id)||local.includes(id)),...local.filter(id=>!base.includes(id)&&!disk.includes(id))];
+   const key=field==='items'?itemKey:field==='powers'?i=>i.id:field==='ancientScenes'?s=>s.act:null;
+   if(key){
+    const index=rows=>new Map(rows.map(row=>[key(row),row]));
+    const prior=index(base),left=index(local),right=index(disk);
+    // Keep the order from the side that inserted rows (notably Ctrl+Z).
+    const localOrder=local.some(row=>!prior.has(key(row)));
+    const keys=new Set(localOrder?[...left.keys(),...right.keys()]:[...right.keys(),...left.keys()]);
+    return [...keys].map(id=>mergeTree(prior.get(id),left.get(id),right.get(id))).filter(Boolean)
+   }
+   // Appending a frame/effect must not discard edits to the existing prefix.
+   // Shorter positional lists have no stable row identity after a removal.
+   if(!base||local.length<base.length||disk.length<base.length)return sameData(local,base)?disk:local;
+   if(local.length>base.length||disk.length>base.length){
+    const additions=local.slice(base.length);
+    return [...base.map((row,i)=>mergeTree(row,local[i],disk[i])),...disk.slice(base.length),
+     ...additions.filter((row,i)=>!sameData(row,disk[i+base.length]))]
+   }
+   return local.map((row,i)=>mergeTree(base[i],row,disk[i]))
+  }
+  for(const key of new Set([...Object.keys(local),...Object.keys(disk)])){
+   const value=mergeTree(base?.[key],local[key],disk[key],key);
+   if(value===undefined)delete local[key];else local[key]=value
+  }
+  return local
+ }
+ // Never tear down a focused editor or a dialog's destination during a refresh.
+ // The data and preview update now; repaint the full editor after interaction.
+ let pendingView=null;
+ // WebView2 keeps activeElement when the host window loses OS focus (:focus
+ // does not). Do not rebuild the active slider when a background job finishes.
+ const editing=()=>document.activeElement?.matches('#main :is(input,textarea,select,[contenteditable])')||
+  !!document.querySelector('dialog[open],#main :active,#main [aria-busy=true]');
+ function resume(){
+  if(!pendingView||editing())return;
+  const view=pendingView;pendingView=null;
+  if(view.isConnected)render(true)
+ }
+ function accept(result,reason,undo=false,base=p){
+  const prev=current(),next=result.project,oldIndex=at;
+  note(base,next,reason);workbench.changed(base,next,undo,reason);
+  bind(next.id,result.revision,captureData(next));
+  mergeTree(base,p,next);
+  activeProject=p.id;dirty=base!==p&&!sameData(p,next);buildResult=null;buildLog='';
   if(!ids.includes(p.id))ids.push(p.id);
-  at=prev?p.items.findIndex(i=>i.id===prev.id&&i.kind===prev.kind):-1;
+  at=prev?p.items.indexOf(prev):-1;
   if(at<0&&kinds.includes(page))at=p.items.findIndex(i=>i.kind===page);
   const keep=chosen();batch.clear();keep.forEach(i=>batch.add(itemKey(i)));
   if(!keep.length&&scopeMode==='selected')scopeMode='active';
-  render(true);
+  if(editing()&&(!prev||prev===current())){
+   pendingView=main.firstElementChild;
+   if(at!==oldIndex)for(const el of main.querySelectorAll('[data-bind^="items.'+oldIndex+'."]'))
+    el.dataset.bind='items.'+at+'.'+el.dataset.bind.split('.').slice(2).join('.');
+   status();
+   if(page==='ancients')$('#ancientStudio')?.refreshScene();
+   else preview()
+  }else{pendingView=null;render(true)}
   window.taskDesk?.invalidated()
  }
- const occupied=()=>busy||saving||modal.open||workshopAI.running||taskDesk.sending||taskDesk.committing;
+ function mergeIncoming(result,reason,undo=false,submitted){
+  if(!dirty&&!submitted)return accept(result,reason,undo);
+  // A save response already includes everything up to submission, not just
+  // baseProject. Replaying older local values here would undo server completion.
+  accept(result,reason,undo,submitted||baseProject);
+  if(dirty&&!submitted)save(true).catch(report)
+ }
+ const occupied=()=>busy||saving||taskDesk.transferring;
  const blocked=()=>deploying||occupied();
  async function check(force=false){
-  if(!p||checking||blocked()||(!force&&(document.hidden||dirty&&issue)))return;
+  if(!p||checking||blocked()||(!force&&(taskDesk.awaitingResult||document.hidden)))return;
   const blank=!activeProject&&page==='home'&&!dirty&&!p.items.length;
-  if(!blank&&(!bound||bound!==activeProject))return;
+  if(!blank&&(!bound||bound!==activeProject||bound!==p.id))return;
   const prev=p,id=blank?p.id:bound,stamp=revision;
   checking=true;
   try{
    const result=await api('projectSync',{id,revision:stamp});
-   if(p!==prev||stamp!==revision||blocked())return;
+   if(p!==prev||p.id!==id||stamp!==revision||blocked()||!force&&taskDesk.awaitingResult)return;
    missing=!result.revision&&!blank;
    if(!result.project){
     issue=missing?'工程文件已移走，保留画面':'';
     if(force&&!issue)say('当前画面已是磁盘最新版');
     return
    }
-   if(dirty){
-    issue='磁盘已更新 · 手动编辑已保留';
-    if(!force||!confirm('放弃画面中尚未保存的工程编辑，重新载入磁盘版本？聊天草稿会保留。如需保留编辑，请先导出。'))return
-   }
-   accept(result,'已同步磁盘改动');
-   say('已刷新 '+id+' · '+p.items.length+' 项，聊天草稿不变')
+   mergeIncoming(result,'已自动合并最新改动');
+   if(force)say('已刷新 '+id+' · '+p.items.length+' 项，聊天草稿不变')
   }catch(e){
    if(p===prev&&stamp===revision)issue='读取失败：'+e.message
   }finally{checking=false;paint()}
  }
- async function saveProject(project){
-  if(saving){say('当前正在保存，请稍后再试。');return}
+ async function saveProject(project,quickEdit){
+  const screen=p;
   saving=true;
   try{
    let key=revision;
    if(bound.toLowerCase()!==project.id.toLowerCase())
-    key=ids.some(id=>id.toLowerCase()===project.id.toLowerCase())?(await api('projectSync',{id:project.id})).revision:'';
-   if(p!==project)throw Error('工程已切换，未保存');
-   return await api('save',{project,sync:true,revision:key})
+    key=!quickEdit&&ids.some(id=>id.toLowerCase()===project.id.toLowerCase())?(await api('projectSync',{id:project.id})).revision:'';
+   if(p!==screen||p.id!==project.id)return;
+   return await api('save',{project,sync:true,revision:key,quickEdit})
   }finally{saving=false}
  }
  function start(){
   syncBtn.onclick=()=>check(true);
+  for(const event of ['focusout','pointerup','pointercancel','close'])
+   document.addEventListener(event,()=>{if(pendingView)requestAnimationFrame(resume)},true);
   setInterval(()=>check(),1500);
   window.addEventListener('focus',()=>check());
   document.addEventListener('visibilitychange',()=>check())
@@ -139,7 +203,7 @@ window.live=(()=>{
     (note?.old?'<del title="'+H(note.old)+'">'+H(note.old)+'</del>':'')+
     '<p title="'+H(item?.desc)+'">'+H(item?.desc||'在先古殿堂中查看和编辑场景')+'</p></div></div></div>'
  }
- const deployButton=()=>'<button data-live="deploy" class="lvDeploy" title="保存工程，替换正式游戏的先古模组，通过 Steam 启动游戏核验加载">'+icon('deploy')+'替换并验证 · Steam</button>';
+ const deployButton=()=>'<button data-live="deploy" class="lvDeploy" title="保存并替换完整工程，不启动游戏">⚡ 极速编译替换</button>';
  const askButton=item=>item?.kind==='relic'&&chapterOf(item)?'<button data-live="ask">'+icon('spark')+'聊天修改</button>':'';
  function stage(){
   if(![1,2,3].some(n=>pool(n).length))return '';
@@ -168,106 +232,48 @@ window.live=(()=>{
   if(progress?.id===p.id){
    const stale=dirty||revision!==progress.revision;
    parts.push('<div role="status" class="lvProgress" data-state="'+(stale?'old':progress.phase)+'"><span>'+H((stale?'工程已变动，以下为旧版本 · ':'')+progress.text)+'</span>'+
+    (!deploying&&progress.locked?'<button data-live="retryReplace">关闭游戏并立即替换</button>':'')+
     (!deploying?'<button data-live="dismiss" aria-label="关闭部署结果">×</button>':'')+'</div>')
   }
   const content=parts.join('');
   if(content!==last||bar.hidden===!!content){bar.innerHTML=content;bar.hidden=!content;last=content}
   document.querySelectorAll('.lvScene[data-chapter]').forEach(root=>sceneMotion.paint(root,p.ancientScenes.find(s=>s.act===+root.dataset.chapter)));
-  document.querySelectorAll('#hallPlay,[data-live="deploy"]').forEach(b=>b.disabled=deploying||!!issue)
+  document.querySelectorAll('#hallPlay,#hallLaunch,[data-live="deploy"],[data-act="quickReplace"],[data-act="game"],[data-act="deploy"]').forEach(b=>b.disabled=deploying||busy)
  }
  let last='';
  function checked(message){
   progress={id:p.id,revision,phase:message.includes('一致')?'ok':'old',text:message};
   paint()
  }
- function reviewMods({mods,conflicts,pause,paused,copies=[]}){
-  const conflict=conflicts.length>0;
-  openDialog(conflict?'模组冲突 · 已阻止替换':'替换并验证 · Steam',`
-   <section id="modPreflight">
-    ${conflict?`<p class="red">发现 ${conflicts.length} 项冲突。未写入工程或模组，未启动 Steam。请处理后重新检查。</p>
-      <label class="mt"><span>冲突详情 · 点击后可按 Ctrl+A、Ctrl+C 复制</span>
-       <textarea id="modConflicts" readonly rows="5">${H(conflicts.join('\n\n'))}</textarea></label>`:
-     `<p>请先退出游戏。仅替换 <b>mods/SpireWorkshopAncients</b> 的 27 件先古、关联卡和场景。</p>
-      <p class="mt gold">Steam 启动后可能加载下列本地模组和创意工坊模组。请只在信任这些来源时继续。</p>`}
-    <label class="mt"><span>其他本地模组 · ${mods.length} 个</span>
-     <textarea id="modList" readonly rows="${Math.min(6,Math.max(2,mods.length))}">${H(mods.length?mods.join('\n'):'未发现其他本地模组')}</textarea></label>
-    ${!conflict&&pause?`<div class="tile">
-     <p>本工程旧包也会替换先古：<b>${H(pause)}</b>。继续会暂停整个旧包，包括普通内容。</p>
-     <p class="hint">仅改名清单，不删除 DLL、PCK 或工程。以后可在这里恢复原包。</p>
-     <label class="row mt"><input type="checkbox" id="modPause">我同意暂停本工程的整个旧模组</label>
-    </div>`:''}
-    ${!conflict&&paused?`<p class="mt">本工程原包已暂停：<b>${H(paused)}</b>。继续替换将保持暂停；恢复原包会停用先古专包，不启动 Steam。</p>`:''}
-    ${conflict?'':'<p class="hint mt">取消不会保存工程、替换文件或启动 Steam。</p>'}
-    <div class="row mt wrap">
-     ${!conflict&&paused?'<button type="button" id="modRestore">恢复原包</button>':''}
-     ${conflict&&copies.length?'<button type="button" id="modPark">停用同 ID 副本并复查</button>':''}
-     <button type="button" class="right" id="modCancel" autofocus>${conflict?'关闭':'取消'}</button>
-     ${conflict?'':`<button type="button" id="modConfirm" class="primary" ${pause?'disabled':''}>保存、替换并启动 Steam</button>`}
-    </div>
-   </section>`);
-  return new Promise(resolve=>{
-   let action='';
-   const choose=value=>{if(modal.open){action=value;modal.close()}};
-   modal.addEventListener('close',()=>resolve(action),{once:true});
-   $('#modCancel').onclick=()=>choose('');
-   if(conflict){
-    if(copies.length)$('#modPark').onclick=()=>{
-     if(confirm('保留标准位置的清单，仅停用下列同 ID 副本：\n'+copies.join('\n')+
-        '\n副本将不再加载。仅将副本清单改名为 .off，不删除 DLL 或 PCK；此操作独立生效，不会启动游戏。确认？'))choose('park')
-    };
-    return
-   }
-   const submit=$('#modConfirm'),consent=$('#modPause');
-   if(pause)consent.onchange=()=>{submit.disabled=!consent.checked};
-   submit.onclick=()=>{
-    if(!pause||consent.checked)choose(pause?'pause':'deploy')
-   };
-   if(paused)$('#modRestore').onclick=()=>{
-    if(confirm('确认停用先古专包 SpireWorkshopAncients 并恢复原包？\n'+paused+'\n请先退出游戏。本操作不会启动 Steam。'))choose('restore')
-   }
-  })
- }
- async function deploy(){
-  if(blocked()||issue)return say('请先完成当前写入或处理工程冲突。',true);
-  const project=p,id=p.id,initial=revision;
-  const stillCurrent=()=>project===p&&p.id===id&&initial===revision&&!issue&&!occupied();
+ async function deploy(closeGame=false){
+  if(deploying||busy||taskDesk.transferring)return;
+  const screen=p,id=p.id,start=performance.now();
+  const current=()=>screen===p&&p.id===id;
   deploying=true;
   try{
    paint();
-   let check=await api('ancientPreflight',{projectId:id});
-   if(!stillCurrent())throw Error('当前工程或操作状态已改变，请重新检查。');
-   let action=await reviewMods(check);
-   if(action==='park'){
-    if(!stillCurrent())throw Error('工程已变动，请重新检查。');
-    const paths=await api('ancientParkCopies',{projectId:id,modStamp:check.stamp});
-    say('已停用副本：'+paths.join('、'));
-    check=await api('ancientPreflight',{projectId:id});
-    if(!stillCurrent())throw Error('工程已变动，请重新检查。');
-    action=await reviewMods(check);
-    if(action==='park')throw Error('存在新副本，请重新检查。')
-   }
-   if(!action)return;
-   if(!stillCurrent())throw Error('工程已变动，请重新检查。');
-   if(action==='restore'){
-    const message=await api('ancientRestore',{projectId:id,modStamp:check.stamp});
-    if(project===p){
-     progress={id,revision,text:message,phase:'ok'};
-     say(message)
-    }
-    return
-   }
-   if(pool(1).length+pool(2).length+pool(3).length<27)throw Error('工程没有完整的 27 件先古，请先点「导入清单」并应用。');
-   if((dirty||activeProject!==id)&&!await save())return;
-   if(id!==p.id)return;
-   const submitted=structuredClone(p);
-   progress={id,revision,text:'正在校验工程和图片，随后通过 Steam 启动并读取本次游戏日志…',phase:'busy'};
+   while(saveTail)await saveTail;
+   if(!current())return;
+   if((dirty||activeProject!==id||!revision)&&!await save())return;
+   if(!current())return;
+   const submitted=captureData(p);
+   progress={id,revision,text:'正在编译并替换 mods/'+id+'…',phase:'busy'};
    paint();
-   const message=await api('ancientValidate',{project:submitted,revision,modStamp:check.stamp,pauseProject:action==='pause'});
-   if(progress?.id!==id)return;
-   progress.phase='ok';progress.text=message;
-   if(id===p.id&&!dirty&&progress.revision===revision)workbench.deployed(message,submitted)
+   // The revisioned save has already merged manual edits. Don't send the PNGs twice.
+   const result=await api('quickReplace',{id,closeGame,launchGame:false});
+   if(!current())return;
+   const seconds=((performance.now()-start)/1000).toFixed(1);
+   const message=result.locked?result.message:result.message+' · '+seconds+' 秒';
+   progress={id,revision:result.revision,text:message,phase:result.locked?'old':'ok',locked:result.locked};
+   if(!dirty&&revision===result.revision){
+    buildResult=result.build;buildLog=buildResult.log;
+    if(page==='build')logs();
+    if(!result.locked)workbench.deployed(message,submitted)
+   }
+   say(message)
   }catch(e){
-   progress={id,revision:progress?.revision||revision,text:'未通过 · '+e.message,phase:'error'};
+   if(!current())return;
+   progress={id,revision,text:'替换未完成 · '+e.message,phase:'error'};
    report(e)
   }finally{deploying=false;paint()}
  }
@@ -287,8 +293,9 @@ window.live=(()=>{
    case 'close':closed=true;return paint();
    case 'sync':return check(true);
    case 'dismiss':progress=null;return paint();
+   case 'retryReplace':return deploy(true);
    case 'deploy':return deploy()
   }
  });
- return {takesChapter,target:()=>{const i=resolve().item;return i?.kind==='relic'&&chapterOf(i)?i:null},get revision(){return revision},get uploading(){return deploying},bind,reset,check,checked,saveProject,start,chapter,select,note,layer,accept,stage,paint,deploy}
+ return {labelsFor,takesChapter,target:()=>{const i=resolve().item;return i?.kind==='relic'&&chapterOf(i)?i:null},get revision(){return revision},get saving(){return saving},get uploading(){return deploying},bind,reset,check,checked,saveProject,start,chapter,select,note,layer,accept,mergeIncoming,stage,paint,deploy}
 })();

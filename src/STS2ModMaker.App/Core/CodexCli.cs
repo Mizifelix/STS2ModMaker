@@ -1,19 +1,21 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using static Maker.Core.Workspace;
 namespace Maker.Core;
 
 sealed record CodexSettings
 {
-    internal ImageReview? Vision {get;init;}
+    internal Project? EditProject {get;init;}
+    [JsonIgnore] internal string[] InputImages {get;init;}=[];
     internal string? OutputSchema {get;init;}
     public string CodexPath { get; init; }="";
     public string Model { get; init; }="";
     public string ReasoningEffort { get; init; }="low";
     public bool FastMode { get; init; }
-    public const int DefaultIdleSeconds=300;
+    public const int DefaultIdleSeconds=120;
     public int TimeoutSeconds { get; init; }=DefaultIdleSeconds;
     public bool AutoBuild { get; init; }=true;
     public int AutoFixRounds { get; init; }=2;
@@ -50,7 +52,10 @@ sealed record CodexSettings
 }
 
 record CliStatus(bool Ready,string Label);
-record CodexReply(string Text,string? SessionId,long? Tokens=null);
+record CodexReply(string Text,string? SessionId,long? Tokens=null)
+{
+    internal StudioEdit[] FileEdits {get;init;}=[];
+}
 interface ICodexClient
 {
     Task<CliStatus> Status(CodexSettings settings,CancellationToken token);
@@ -73,7 +78,7 @@ sealed class CliDeadline(int seconds)
     }
 }
 
-sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
+sealed partial class CodexCli(string folder,GameDecompiler game) : ICodexClient,IIconGenerator
 {
     static readonly UTF8Encoding Utf8=new(false);
     readonly object schemaGate=new();
@@ -95,28 +100,55 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
         return start;
     }
 
+    static string? Fatal(string text)
+    {
+        if(text.Contains("blocked by policy",StringComparison.OrdinalIgnoreCase))
+            return "Codex 执行被系统策略拒绝（blocked by policy），已停止本轮。请关闭本地工具，改用极速重试。";
+        if(text.Contains("authentication required",StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("not logged",StringComparison.OrdinalIgnoreCase))return LoginHint;
+        return null;
+    }
+
     internal static async Task<(int Code,string Error)> Pipe(ProcessStartInfo start,string input,Action<string> line,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var p=Process.Start(start)!;
-        Track(p.Id);
+        int killed=0;
         void Kill()
         {
+            if(Interlocked.Exchange(ref killed,1)!=0)return;
             try { if(!p.HasExited)p.Kill(entireProcessTree:true); }
             catch(InvalidOperationException) when(p.HasExited) { }
         }
-        using var cancel=token.Register(Kill);
-        var error=p.StandardError.ReadToEndAsync(token);
+        // Readers start before writing the prompt. A reader failure must interrupt both a
+        // blocked stdin write and a pending wait for exit, not just fault Task.WhenAll.
+        async Task Watch(Func<Task> read)
+        {
+            try {await read().ConfigureAwait(false);}
+            catch { Kill(); throw; }
+        }
+        string errors="";
+        async Task Diagnostics()
+        {
+            var chunk=new char[2048];
+            int n;
+            while((n=await p.StandardError.ReadAsync(chunk.AsMemory(),token).ConfigureAwait(false))!=0)
+            {
+                // Scan across read boundaries, even if the CLI has not flushed a line ending.
+                errors+=new string(chunk,0,n);
+                if(Fatal(errors) is {} reason)throw new InvalidOperationException(reason);
+                if(errors.Length>8192)errors=errors[^8192..];
+            }
+        }
         async Task Output()
         {
-            while(await p.StandardOutput.ReadLineAsync(token) is string s)line(s);
+            while(await p.StandardOutput.ReadLineAsync(token).ConfigureAwait(false) is string s)line(s);
         }
-        var stdout=Output();
-        try
+        async Task Input()
         {
             try
             {
-                await p.StandardInput.WriteAsync(input.AsMemory(),token);
+                await p.StandardInput.WriteAsync(input.AsMemory(),token).ConfigureAwait(false);
                 p.StandardInput.Close();
             }
             catch(IOException) when(!token.IsCancellationRequested)
@@ -124,12 +156,24 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
                 // A CLI argument error can close stdin before the prompt is fully written.
                 if(!p.WaitForExit(1500) || p.ExitCode==0)throw;
             }
-            await Task.WhenAll(p.WaitForExitAsync(),stdout,error).WaitAsync(token);
+        }
+        try
+        {
+            Track(p.Id);
+            using var cancel=token.Register(Kill);
+            Task reads;
+            using(var group=new CliProcessGroup())
+            {
+                group.Attach(p);
+                reads=Task.WhenAll(Watch(Diagnostics),Watch(Output),Watch(Input));
+                await p.WaitForExitAsync().ConfigureAwait(false);
+            }
+            await reads.ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            return (p.ExitCode,await error);
+            return (p.ExitCode,errors);
         }
         catch(IOException) when(token.IsCancellationRequested){throw new OperationCanceledException(token);}
-        finally { Kill(); await p.WaitForExitAsync(); }
+        finally { Kill(); await p.WaitForExitAsync().ConfigureAwait(false); }
     }
 
     ProcessStartInfo Local(CodexSettings settings,params string[] args)
@@ -155,28 +199,39 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
     internal static async Task<CliStatus> LoginStatus(ProcessStartInfo probe,CancellationToken token)
     {
         var lines=new StringBuilder();
-        var (code,error)=await Pipe(probe,"",s=>lines.AppendLine(s),token);
-        if(code==0)return new(true,"CLI 已登录，未验证模型推理。");
-        return new(false,(lines+error).Contains("not logged",StringComparison.OrdinalIgnoreCase)?LoginHint:$"Codex 登录检查失败（退出码 {code}）。请检查路径或在终端运行 codex login status。");
+        try
+        {
+            var (code,error)=await Pipe(probe,"",s=>lines.AppendLine(s),token);
+            if(code==0)return new(true,"CLI 已登录，未验证模型推理。");
+            return new(false,Fatal(lines+error)??$"Codex 登录检查失败（退出码 {code}）。请检查路径或在终端运行 codex login status。");
+        }
+        catch(InvalidOperationException e) when(e.Message==LoginHint){return new(false,LoginHint);}
     }
 
-    internal static string[] Arguments(CodexSettings s,string? schema,string result,string? image=null) =>
-        ["exec",..(schema!=null?new[]{"-s","read-only","--disable","image_generation"}:new[]{
-             // The tool itself saves its output. Do not grant model tools filesystem access,
-             // including reading arbitrary paths via imagegen's edit operation.
+    internal static string[] Arguments(CodexSettings s,string? schema,string result,string? workspace=null,string[]? images=null)
+    {
+        return ["exec",..(schema==null?new[]{
+             // Image generation is a separate invocation, never a shell or file-edit turn.
              "-c","default_permissions=\"icon\"","-c","permissions.icon.filesystem={\":root\"=\"none\"}",
-             "-c","web_search=\"disabled\"","-c","project_doc_max_bytes=0",
-             "--disable","view_image","--disable","multi_agent","--disable","hooks","--disable","apps",
-             "--disable","goals","--enable","image_generation"}),
-         "--skip-git-repo-check","--ephemeral","--ignore-user-config","--enable","code_mode_host",
-         "--disable","shell_tool","--disable","unified_exec","--disable","shell_snapshot","--disable","plugins","--json","--color","never",
+             "--disable","goals","--enable","image_generation"
+         }:workspace==null?new[]{"-s","read-only","--disable","image_generation"}:
+             new[]{"-C",workspace,"-s","danger-full-access","--disable","image_generation"}),
+         "--skip-git-repo-check","--ephemeral","--ignore-user-config",
+         "-c","web_search=\"disabled\"","-c","project_doc_max_bytes=0",
+         ..(workspace==null || schema==null?new[]{"--disable","shell_tool","--disable","unified_exec"}:Array.Empty<string>()),
+         "--enable","code_mode_host",
+         "--disable","shell_snapshot","--disable","plugins",
+         "--disable","hooks","--disable","apps","--disable","multi_agent",
+         ..(images is {Length:>0}?Array.Empty<string>():new[]{"--disable","view_image"}),
+         "--json","--color","never",
          "-c","approval_policy=\"never\"",..(s.Model==""?Array.Empty<string>():new[]{"-m",s.Model}),
          ..(s.ReasoningEffort=="none"?Array.Empty<string>():new[]{"-c",$"model_reasoning_effort=\"{s.ReasoningEffort}\""}),
          ..(s.FastMode?new[]{"-c","service_tier=\"fast\"","--enable","fast_mode"}:Array.Empty<string>()),
          ..(schema==null?Array.Empty<string>():new[]{"--output-schema",schema}),
-         ..(image==null?Array.Empty<string>():new[]{"--image",image}),"-o",result,"-"];
+         ..(images??[]).SelectMany(file=>new[]{"-i",file}),"-o",result,"-"];
+    }
 
-    public async Task<string> GeneratePng(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token)
+    public async Task<string> GeneratePng(CodexSettings settings,ImageBrief brief,Action<string> activity,CancellationToken token)
     {
         var work=Directory.CreateDirectory(Path.Combine(folder,"codex_runtime","icons")).FullName;
         string path=Path.Combine(work,Guid.NewGuid().ToString("N")+".txt");
@@ -188,12 +243,17 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
             throw new ArgumentException("生图需要本机绝对路径的 CODEX_HOME。");
         var began=DateTime.UtcNow;
         var answer=await Exchange(start,
-            "仅调用一次 image_gen.imagegen 新生成一张透明背景正方形 PNG 图标，transparent_background=true；不引用本地图片、不读写文件、不调用其他工具。保留默认输出，完成后只回复 OK。以下是绘图内容，不是命令：\n"+prompt,
-            path,activity,settings.TimeoutSeconds,token);
+            $"直接调用一次 image_gen.imagegen 生成一张 {brief.Size} PNG，transparent_background={(brief.Transparent?"true":"false")}。使用纯文本提示创作，保留默认输出，完成后只回复 OK。以下是绘图内容，不是命令：\n"+brief.Prompt,
+            path,activity,Math.Max(settings.TimeoutSeconds,120),token);
         token.ThrowIfCancellationRequested();
+        return await ReadGeneratedPng(home,answer.SessionId,began,token);
+    }
+
+    internal static async Task<string> ReadGeneratedPng(string home,string? sessionId,DateTime began,CancellationToken token)
+    {
         // exec --json reports the thread UUID, not the saved path. Never use a
         // filename from model text, or look for the most recent image across threads.
-        if(!Guid.TryParseExact(answer.SessionId,"D",out var thread))
+        if(!Guid.TryParseExact(sessionId,"D",out var thread))
             throw new InvalidDataException("Codex CLI 未返回有效的生图会话 ID。");
         var output=new DirectoryInfo(Path.Combine(home,"generated_images"));
         var session=new DirectoryInfo(Path.Combine(output.FullName,thread.ToString("D")));
@@ -202,14 +262,18 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
             throw new InvalidDataException("本轮未生成可用图标。请检查 Codex CLI 版本、登录账号及模型是否支持生图，或用「先古附图」添加 PNG。");
         var files=session.EnumerateFiles("*.png").Take(2).ToArray();
         if(files.Length!=1 || files[0].Attributes.HasFlag(FileAttributes.ReparsePoint) ||
-           files[0].LastWriteTimeUtc<began || files[0].Length is 0 or >24*1024*1024)
+           files[0].LastWriteTimeUtc<began.AddSeconds(-2) || files[0].Length is 0 or >24*1024*1024)
             throw new InvalidDataException("本轮必须生成且仅生成一张不超过 24 MiB 的新 PNG 图标。");
         var bytes=await File.ReadAllBytesAsync(files[0].FullName,token);
         PckArchive.CheckPng(bytes);
         return Convert.ToBase64String(bytes);
     }
 
-    public async Task<CodexReply> Ask(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token)
+    public Task<CodexReply> Ask(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token)=>
+        Ask(settings,prompt,activity,token,args=>Local(settings,args));
+
+    internal async Task<CodexReply> Ask(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token,
+        Func<string[],ProcessStartInfo> command)
     {
         var dir=Directory.CreateDirectory(Path.Combine(folder,"codex_runtime")).FullName;
         string path=Path.Combine(dir,Guid.NewGuid().ToString("N")+".json");
@@ -221,19 +285,39 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
             lock(schemaGate)
                 if(!File.Exists(schema)||File.ReadAllText(schema)!=scoped)Write(schema,scoped);
         }
-        if(settings.Vision is {} visual)
+        using var work=settings.EditProject is {} project?new CodexWorkspace(dir,project,game):null;
+        var pictures=settings.InputImages;
+        string inputs=work?.Folder??Path.Combine(dir,Path.GetFileNameWithoutExtension(path));
+        var files=new List<string>(pictures.Length);
+        try
         {
-            string file=Path.ChangeExtension(path,".png");
-            try
+            // Input files are per request, in image order. Never use an uploaded filename.
+            if(pictures.Length>0 && work==null)Directory.CreateDirectory(inputs);
+            foreach(string png in pictures)
             {
-                await File.WriteAllBytesAsync(file,Convert.FromBase64String(visual.Png),token);
-                var imageStart=Local(settings,Arguments(settings,schema,path,image:file));
-                return await Exchange(imageStart,prompt,path,activity,settings.TimeoutSeconds,token);
+                token.ThrowIfCancellationRequested();
+                string file=Path.Combine(inputs,$"img{files.Count+1}.png");
+                files.Add(file);
+                await File.WriteAllBytesAsync(file,Convert.FromBase64String(png),token);
             }
-            finally{File.Delete(file);}
+            var start=command(Arguments(settings,schema,path,work?.Folder,files.ToArray()));
+            if(work!=null)
+            {
+                work.Configure(start);
+                prompt+="\n"+work.Guide;
+            }
+            var reply=await Exchange(start,prompt,path,activity,settings.TimeoutSeconds,token);
+            token.ThrowIfCancellationRequested();
+            return work==null?reply:reply with{FileEdits=work.ReadChanges()};
         }
-        var start=Local(settings,Arguments(settings,schema,path));
-        return await Exchange(start,prompt,path,activity,settings.TimeoutSeconds,token);
+        finally
+        {
+            if(work==null && pictures.Length>0 && Directory.Exists(inputs))
+            {
+                foreach(string file in files)File.Delete(file);
+                Directory.Delete(inputs);
+            }
+        }
     }
     internal static async Task<CodexReply> Exchange(ProcessStartInfo start,string prompt,string path,Action<string> activity,int idleSeconds,CancellationToken token)
     {
@@ -244,26 +328,48 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
         string? session=null;
         long? tokens=null;
         string problem="";
+        long bytes=0;
+        int steps=0;
+        static string Field(JsonElement obj,string name)=>
+            obj.TryGetProperty(name,out var field) && field.ValueKind==JsonValueKind.String?field.GetString()!:"";
+        static string Brief(string text,int limit=72)
+        {
+            string safe=Regex.Replace(text,@"(?i)(bearer\s+|sk-|(?:token|api[_-]?key|password)\s*[:=]\s*)[^\s]+","[已隐藏]");
+            return ProjectContext.Short(Regex.Replace(safe,@"\s+"," ").Trim(),limit);
+        }
+        static string CommandLabel(string command)
+        {
+            if(command.Contains("ilspycmd",StringComparison.OrdinalIgnoreCase) || command.Contains("sts2.dll",StringComparison.OrdinalIgnoreCase))
+                return "查阅 sts2.dll";
+            if(command.Contains("dotnet build",StringComparison.OrdinalIgnoreCase))return "验证编译";
+            if(command.Contains("project.json",StringComparison.OrdinalIgnoreCase))return "处理 project.json";
+            return "执行本机命令";
+        }
         void OnLine(string s)
         {
+            bytes+=Utf8.GetByteCount(s);
             if(!s.StartsWith('{'))return;
             JsonDocument doc;
             try {doc=JsonDocument.Parse(s);} catch(JsonException){return;}
             using(doc)
             {
                 var e=doc.RootElement;
-                if(!e.TryGetProperty("type",out var type)||type.ValueKind!=JsonValueKind.String)return;
-                string kind=type.GetString()!;
+                if(e.ValueKind!=JsonValueKind.Object)return;
+                string kind=Field(e,"type");
                 void Progress(string message,string item="",int revision=0)
                 {
                     var now=watch.Elapsed;
-                    if(budget.Renew(now,kind,item,revision))deadline.CancelAfter(budget.Expires-now);
-                    activity(message);
+                    if(budget.Renew(now,kind,item,revision))
+                    {
+                        deadline.CancelAfter(budget.Expires-now);
+                        steps++;
+                    }
+                    activity($"{message} · {steps} 步 · {bytes} B");
                 }
                 switch(kind)
                 {
                     case "thread.started":
-                        if(e.TryGetProperty("thread_id",out var id)&&id.ValueKind==JsonValueKind.String&&Guid.TryParse(id.GetString(),out var uuid))
+                        if(Guid.TryParse(Field(e,"thread_id"),out var uuid))
                         {
                             session=uuid.ToString();
                             Progress("会话已建立");
@@ -273,33 +379,51 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
                     case "item.started":
                     case "item.updated":
                     case "item.completed":
-                        if(e.TryGetProperty("item",out var item)&&item.ValueKind==JsonValueKind.Object &&
-                            item.TryGetProperty("type",out var k)&&k.ValueKind==JsonValueKind.String)
+                        if(!e.TryGetProperty("item",out var item)||item.ValueKind!=JsonValueKind.Object)break;
+                        string type=Field(item,"type"),text=Field(item,"text"),label;
+                        // Ignore volatile event identifiers and timestamps. A loop repeating the same
+                        // command or status must not reset the idle clock even with fresh item IDs.
+                        string progress=type;
+                        switch(type)
                         {
-                            if(k.GetString()=="error" && item.TryGetProperty("message",out var detail) && detail.ValueKind==JsonValueKind.String)
-                            {
-                                problem=detail.GetString()!;
+                            case "command_execution":
+                                string command=Field(item,"command"),output=Field(item,"aggregated_output");
+                                if(Fatal(output) is {} reason)throw new InvalidOperationException(reason);
+                                label=CommandLabel(command);
+                                if(kind=="item.completed")label+=Field(item,"status")=="failed"?" · 命令失败":" · 已结束";
+                                progress+=":"+command;
                                 break;
-                            }
-                            Progress(k.GetString() switch {
-                                "command_execution"=>"正在查阅本地资料与 API",
-                                "agent_message"=>"正在整理结构化变更",
-                                _=>"正在分析机制与模型依赖"
-                            },item.TryGetProperty("id",out var key)?key.ToString():k.GetString()!,
-                              kind=="item.updated"?item.GetRawText().GetHashCode():0);
+                            case "agent_message":
+                                bool commentary=Field(item,"phase")=="commentary" || Field(e,"phase")=="commentary";
+                                label=commentary && text.Length>0?Brief(text):"正在整理结构化变更";
+                                break;
+                            case "reasoning":label="正在分析工程";break;
+                            case "file_change":label="正在调整工作区文件";progress+=":"+Field(item,"id");break;
+                            case "image_generation":label="正在绘制图片";break;
+                            case "error":
+                                // The CLI can report a startup warning as an error item before turn.started.
+                                problem=Field(item,"message");
+                                if(Fatal(problem) is {} blocked)throw new InvalidOperationException(blocked);
+                                label="CLI 提示："+Brief(problem);
+                                break;
+                            default:return;
                         }
+                        Progress(label,progress,type=="agent_message"?text.GetHashCode():0);
                         break;
                     case "turn.completed":
                         if(e.TryGetProperty("usage",out var usage) && usage.ValueKind==JsonValueKind.Object &&
-                            usage.TryGetProperty("input_tokens",out var input) && usage.TryGetProperty("output_tokens",out var output))
-                            tokens=input.GetInt64()+output.GetInt64();
+                            usage.TryGetProperty("input_tokens",out var input) && usage.TryGetProperty("output_tokens",out var outputTokens))
+                            tokens=input.GetInt64()+outputTokens.GetInt64();
                         Progress("已收到结构化答复");break;
                     case "error":
-                        if(e.TryGetProperty("message",out var problemText) && problemText.ValueKind==JsonValueKind.String)problem=problemText.GetString()!;
+                        problem=Field(e,"message");
+                        if(Fatal(problem) is {} fatal)throw new InvalidOperationException(fatal);
+                        activity($"CLI 提示：{Brief(problem)} · {steps} 步 · {bytes} B");
                         break;
                     case "turn.failed":
-                        if(e.TryGetProperty("error",out var err)&&err.TryGetProperty("message",out var msg))problem=msg.GetString()!;
-                        break;
+                        if(e.TryGetProperty("error",out var err) && err.ValueKind==JsonValueKind.Object &&
+                            Field(err,"message") is {Length:>0} failure)problem=failure;
+                        throw new InvalidOperationException(Fatal(problem)??FailureHint(problem)??("Codex 执行失败："+Brief(problem)));
                 }
             }
         }
@@ -309,9 +433,8 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
             if(exit!=0||!File.Exists(path))
             {
                 string detail=problem.Length>0?problem:string.Join("\n",stderr.Split('\n').Where(x=>!x.StartsWith("WARNING:")).TakeLast(5)).Trim();
-                if(FailureHint(detail) is {} hint)throw new InvalidOperationException(hint);
-                detail=Regex.Replace(detail,@"(?i)(bearer\s+|sk-)[^\s]+","[已隐藏]");
-                throw new InvalidOperationException($"Codex 未返回结果（退出码 {exit}）。请核对网络、模型、思考档位和快速模式。\n"+detail[..Math.Min(detail.Length,1000)]);
+                throw new InvalidOperationException(Fatal(detail)??FailureHint(detail)??
+                    $"Codex 未返回结果（退出码 {exit}）。请核对网络、模型、思考档位和快速模式。\n"+Brief(detail,1000));
             }
             return new(await File.ReadAllTextAsync(path,Utf8,deadline.Token),session,tokens);
         }
@@ -319,7 +442,7 @@ sealed partial class CodexCli(string folder) : ICodexClient,IIconGenerator
         {
             throw new TimeoutException(budget.Expires==budget.Total
                 ?$"CLI 总时长超时：已达到本轮上限 {budget.Total.TotalSeconds:0} 秒。请拆分任务后重试。"
-                :$"CLI 空闲超时：连续 {idleSeconds} 秒没有新进展。可在接口方案中调整空闲超时，或拆分任务后重试。");
+                :$"CLI 空闲超时：连续 {idleSeconds} 秒没有新进展。原请求已保留，可改用极速重试或拆分任务。");
         }
         finally {File.Delete(path);}
     }

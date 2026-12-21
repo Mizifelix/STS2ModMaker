@@ -28,7 +28,15 @@ window.sceneMotion=(()=>{
   return 100*(t.loop?ratio-Math.floor(ratio):Math.min(1,ratio))
  }
  function draw(node,frame,w,h){
-  node.style.transform='translate('+frame.x*w/100+'px,'+frame.y*h/100+'px) rotate('+frame.angle+'deg) scale('+(frame.scale/100)+')';
+  const x=frame.x*w/100,y=frame.y*h/100;
+  let scale=frame.scale/100;
+  if(w&&h&&node.matches('#sceneBackgroundImg,.mv-background,.lvBg,.wbBg')){
+   const angle=frame.angle*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle);
+   // Inverse-transform the viewport corners. The furthest one sets the minimum zoom.
+   scale=Math.max(scale,(Math.abs(c)*w+Math.abs(s)*h+2*Math.abs(c*x+s*y))/w,
+    (Math.abs(s)*w+Math.abs(c)*h+2*Math.abs(c*y-s*x))/h)
+  }
+  node.style.transform='translate('+x+'px,'+y+'px) rotate('+frame.angle+'deg) scale('+scale+')';
   node.style.opacity=String(frame.opacity/100)
  }
  // Preview transforms match the generated Godot node's pivot and stage-relative units.
@@ -50,6 +58,8 @@ window.sceneMotion=(()=>{
   for(const [prop,sel] of [['backgroundMotion','#sceneBackgroundImg,.lvBg,.wbBg'],['portraitMotion','#scenePortraitImg,.lvActor,.wbActor']]){
    const img=root.querySelector(sel);
    if(!img)continue;
+   const name=prop==='backgroundMotion'?'background':'portrait';
+   if(scene?.[name])autoFit.paint(img,scene,name);
    const t=scene?.[prop];
    if(t?.frames.length)layers.push([img,t]);
    else {img.style.removeProperty('transform');img.style.removeProperty('opacity')}
@@ -160,7 +170,7 @@ window.sceneMotion=(()=>{
    for(const name of ['background','portrait']){
     const img=find('.mv-'+name),png=scene[name];
     img.hidden=!png;
-    if(png)img.src='data:image/png;base64,'+png;else img.removeAttribute('src')
+    if(png)autoFit.paint(img,scene,name);else img.removeAttribute('src')
    }
    renderControls()
   }

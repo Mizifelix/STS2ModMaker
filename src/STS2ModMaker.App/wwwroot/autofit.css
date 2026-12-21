@@ -1,0 +1,126 @@
+/* Fit controls use the same original and transform as the game export. */
+.fitBar{container:fit / inline-size;min-width:0;flex:none;padding:8px 12px;background:#101e2d;border-block:1px solid #314257}
+.fitLine,.fitTune,.fitTune label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fitTune[hidden]{display:none}
+#main .fitBar .fitLine :is(button,select){min-width:0;min-height:28px;width:auto;padding:4px 9px;line-height:1.35;font-size:12px;color:#d6e6ee;border:1px solid #3b5167;background:#16283a}
+#main .fitBar button[data-auto-fit]{background:#333328;border-color:#826d48;color:#ffdc9e;font-weight:600}
+#main .fitBar button:is(:hover,[aria-expanded=true]){background:#34485b;border-color:#84d4bf}
+.fitBar output{color:#b3c3d8;white-space:nowrap;font-size:12px;margin-left:auto}
+.fitBar[data-status=ready] output{color:var(--mint)}
+.fitBar[data-status=error] output{color:var(--danger)}
+.fitTune{gap:16px;margin-top:8px}
+.fitTune label{flex:1;min-width:120px;flex-wrap:nowrap;white-space:nowrap}
+.fitTune input{min-width:40px;flex:1;width:100%;accent-color:var(--mint);padding:0;margin:0}
+.fitTune label span{min-width:38px;text-align:right;display:inline;margin:0;font-variant-numeric:tabular-nums}
+#artwork .fitBar{border-radius:9px;margin:0 0 10px;border:1px solid #355268}
+.preview[data-view=code] .fitBar{display:none}
+@container fit (width < 490px){
+ .fitLine{gap:4px}
+ #main .fitBar .fitLine :is(button,select){padding:4px 5px}
+ .fitBar output{font-size:11px}
+}
+
+/* A scene already has a full live monitor and launch action in this view. */
+body[data-page=ancients] #liveBar:not(:has(.lvWarn,.lvProgress)){display:none}
+body[data-page=card] .editorSplit{min-height:0;flex:1 1 0}
+body[data-page=card] .resultStage,body[data-page=card] .resultVisual{width:100%;max-width:none;justify-self:stretch}
+body[data-page=card] .resultStage .relatedPanel{display:flex;align-items:center;justify-content:center;gap:12px;padding:6px 12px}
+body[data-page=card] .relatedPanel h3{font-size:12px;margin:0}
+body:is([data-page=ancients],[data-page=card],[data-page$=Shelf],[data-page=overview]) #assistant:not(.composerWriting) #taskFlow{height:clamp(74px,14vh,215px)}
+@container work (height < 450px){
+ #ancientStudio .as-head #sceneTabs{width:auto;order:0}
+ #ancientStudio .as-head h2,#ancientStudio #sceneSummary{display:none}
+ #ancientStudio .as-head #sceneToggle{margin-left:auto}
+ #ancientStudio .as-head{gap:4px;flex-wrap:wrap}
+ #ancientStudio .as-head button{white-space:nowrap;padding-inline:5px}
+ #ancientStudio .as-switch{margin-left:auto}
+ #ancientStudio .as-monitor{align-self:start}
+}
+@container work (height < 260px){
+ body[data-page=card] .editorSplit{padding:4px 10px}
+ body[data-page=card] .editStack .heading,body[data-page=card] #viewBar h2{display:none}
+ body[data-page=card] #viewBar{min-height:26px;gap:0;justify-content:flex-end}
+ body[data-page=card] #switch button{padding-block:1px}
+ .preview #itemFit{padding:3px 5px}
+}
+/* Keep the chapter, preview and reward grid on the same horizontal axis. */
+#ancientHall{overflow-anchor:none}
+#ancientHall .ah-wrap{padding-inline:clamp(10px,1.5cqw,30px)}
+#ancientHall .ah-hero{min-height:64px;padding-block:7px;gap:8px}
+#ancientHall .ah-crest{height:46px;width:46px}
+#ancientHall .ah-name h1{font-size:22px}
+#ancientHall .ah-name p{font-size:12px;margin-top:1px}
+#ancientHall .ah-acts{margin-top:10px}
+#ancientHall .ah-acts button{min-height:44px;padding:4px 12px}
+#ancientHall .ah-numeral{font-size:17px;width:28px;height:28px}
+#ancientHall .ah-acts b{font-size:16px}
+#ancientStudio{margin-top:10px}
+#ancientStudio .as-wrap{gap:14px;padding:10px 12px}
+#ancientStudio .as-monitor{min-width:0;width:100%}
+#ancientStudio .as-pane{overflow-wrap:anywhere}
+#ancientStudio #scenePreview{width:100%;height:auto;min-height:0;padding:0;aspect-ratio:16/9;position:relative;display:block;overflow:hidden}
+#ancientStudio #sceneSlots{grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr))}
+#ancientStudio .as-layer .as-pick{min-width:0;gap:5px;padding:5px}
+#ancientStudio .as-layer .as-thumb{width:35px;height:35px}
+#ancientStudio .as-label{font-size:13px}
+#ancientStudio[data-zoom=true] .as-monitor{width:min(100%,max(180px,calc((100cqh - 98px)*16/9)));max-width:none}
+#ancientHall .ah-bar{padding-block:12px 10px}
+#ancientHall article{padding:14px 15px}
+@container scene (width <= 740px){
+ #ancientStudio .as-monitor{max-width:min(100%,max(180px,calc((100cqh - 110px)*16/9)))}
+}
+@container work (width < 1050px){
+ #ancientHall .ah-hero button{padding:4px 7px;font-size:12px;min-height:30px}
+ #ancientHall .ah-hero .ah-crest{display:none}
+ #ancientHall .ah-hero .ah-name{flex:1 0 auto}
+ #ancientHall .ah-hero .ah-name p{display:none}
+ #ancientHall .ah-hero{min-height:48px}
+ #ancientStudio .as-head{flex-wrap:wrap;padding:6px 10px;gap:7px}
+ #ancientStudio .as-head button{font-size:12px;padding:4px 7px}
+ #ancientStudio .as-wrap{padding:8px}
+}
+@container work (height < 410px) and (width >= 800px){
+ #ancientStudio .as-wrap{grid-template-columns:min(43cqi,calc(100cqi - 466px),max(165px,calc((100cqh - 126px)*16/9))) minmax(0,1fr)}
+}
+@container work (height < 410px){
+ #ancientStudio .as-head{padding-block:4px}
+ #ancientHall .ah-acts{margin-top:5px}
+ #ancientStudio{margin-top:6px}
+ #ancientHall .ah-acts button{min-height:32px}
+}
+/* Fixed frame geometry, fluid scaling limited by BOTH axes. */
+body[data-page=card] .preview .resultVisual{min-height:0;grid-template-rows:minmax(0,1fr)}
+body[data-page=card] #stage .card{height:332px;width:218px;zoom:clamp(.1,min(calc((100cqh - 4px)/356px),calc(100cqw/246px)),4)}
+body[data-page=card] #stage .card .portrait{height:auto;aspect-ratio:500/380;width:100%}
+body[data-page=card] #stage .card .art{border:0;box-shadow:0 0 0 1px var(--rim)}
+body[data-page=card] #stage .card .art img{display:block}
+body[data-page=event] .trialScene{aspect-ratio:16/9;min-height:0}
+body[data-page=event] .trialScene .art img{object-position:center}
+.preview:not(:has(.source)) .resultStage{min-height:0}
+.editStack .heading,.editStack .heading>.row{flex-wrap:wrap}
+.editStack .heading>div:first-child{min-width:fit-content}
+body:is([data-page=card],[data-page=ancients],[data-page$=Shelf],[data-page=overview]) #liveBar{max-height:12vh}
+@container work (height < 440px){
+ body[data-page=card] .editorSplit{padding-block:5px}
+ body[data-page=card] .previewDrop{padding-block:3px;margin-bottom:5px}
+ body[data-page=card] .resultStage{gap:0}
+ body[data-page=card] .resultStage .relatedPanel{max-height:46px;overflow:auto}
+ body[data-page=card] #viewBar{min-height:30px;padding-block:2px}
+ #ancientStudio .fitBar,.preview .fitBar{padding-block:4px}
+}
+@container work (height < 310px){
+ body[data-page=card] .resultStage .relatedPanel{display:none}
+ body[data-page=card] .resultStage .previewDrop{position:absolute;right:5px;bottom:5px;font-size:0;background:#142333;padding:4px;margin:0}
+ body[data-page=card] .editStack .heading{display:none}
+}
+@media(max-height:850px){
+ body:is([data-page=card],[data-page=ancients],[data-page$=Shelf],[data-page=overview]) #assistant:not(.composerWriting) #taskFlow{height:clamp(72px,14vh,132px)}
+ body:is([data-page=card],[data-page=ancients],[data-page$=Shelf],[data-page=overview]) #assistant:not(.composerWriting) #taskPrompt{height:min(var(--composer-height),12vh);padding-block:8px}
+}
+@media(max-height:650px){
+ body:is([data-page=card],[data-page=ancients],[data-page$=Shelf],[data-page=overview]) #assistant:not(.composerWriting) #taskPrompt{height:min(var(--composer-height),9vh)}
+ #assistant:not(.composerWriting) #taskBar{height:36px}
+ #assistant:not(.composerWriting) #taskComposer{margin-bottom:5px}
+ #assistant:not(.composerWriting) .sendRail{padding-bottom:4px}
+ #assistant:not(.composerWriting) #taskSend{padding-block:4px}
+}

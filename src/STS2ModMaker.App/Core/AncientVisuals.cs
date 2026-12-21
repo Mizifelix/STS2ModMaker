@@ -25,11 +25,14 @@ internal static class AncientVisuals
             {
                 name, scene.Subtitle.Trim(),
                 File(scene.Background, "Background.ctex"), File(scene.Portrait, "Portrait.ctex"),
-                File(scene.Avatar, "Avatar.ctex"), scene.Dialogue.Trim(), scene.Farewell.Trim(),
+                File(scene.Avatar.Length==0?scene.Portrait:scene.Avatar, "Avatar.ctex"), scene.Dialogue.Trim(), scene.Farewell.Trim(),
                 File(scene.Voice, "Voice.wav"), File(scene.FarewellVoice, "FarewellVoice.wav"),
                 File(scene.DialogueBox, "DialogueBox.ctex"), scene.BoxColor, scene.TextColor
             };
-            scenes.Add($"        [{scene.Act}] = new({(scene.ReplaceOriginal ? "true" : "false")}, {scene.Volume}, {(scene.ShowAvatar ? "true" : "false")}, {scene.BoxOpacity}, {string.Join(", ", values.Select(Quote))}),");
+            string placement=FormattableString.Invariant($"{scene.BoxX:R}, {scene.BoxY:R}, {scene.BoxScale:R}");
+            placement+=FormattableString.Invariant($", {scene.BoxWidth}, {scene.BoxHeight}, {scene.TextPadX}, {scene.TextPadY}, {scene.FontSize}, {scene.AvatarSize}, {scene.AvatarGap}");
+            placement+=FormattableString.Invariant($", {scene.AvatarX:R}, {scene.AvatarY:R}, {(scene.ShowTitle?"true":"false")}, {scene.TitleX:R}, {scene.TitleY:R}, {scene.TitleScale:R}");
+            scenes.Add($"        [{scene.Act}] = new({(scene.ReplaceOriginal ? "true" : "false")}, {scene.Volume}, {(scene.ShowAvatar ? "true" : "false")}, {scene.BoxOpacity}, {placement}, {string.Join(", ", values.Select(Quote))}),");
         }
         if (scenes.Count == 0) return "";
 
@@ -58,7 +61,10 @@ internal static class AncientVisuals
             [HarmonyPatch]
             internal static class WorkshopAncientVisuals
             {
-                private sealed record Scene(bool Replace, int Volume, bool ShowAvatar, int BoxOpacity, string Name, string Subtitle,
+                private sealed record Scene(bool Replace, int Volume, bool ShowAvatar, int BoxOpacity,
+                    double BoxX, double BoxY, double BoxScale, int BoxWidth, int BoxHeight, int TextPadX, int TextPadY, int FontSize,
+                    int AvatarSize, int AvatarGap, double AvatarX, double AvatarY,
+                    bool ShowTitle, double TitleX, double TitleY, double TitleScale, string Name, string Subtitle,
                     string Background, string Portrait, string Avatar, string Dialogue, string Farewell,
                     string Voice, string FarewellVoice, string DialogueBox, string BoxColor, string TextColor);
 
@@ -74,6 +80,10 @@ internal static class AncientVisuals
                     return Scenes.GetValueOrDefault(owner.RunState.CurrentActIndex + 1);
                 }
 
+                [HarmonyPatch(typeof(NAncientEventLayout), "ShowNameBanner"), HarmonyPrefix]
+                private static bool ShowTitle(AncientEventModel ____ancientEvent) =>
+                    Find(____ancientEvent) is not { Replace: true, ShowTitle: false };
+
                 [HarmonyPatch(typeof(NAncientEventLayout), "InitializeVisuals"), HarmonyPostfix]
                 private static void Apply(NAncientEventLayout __instance, AncientEventModel ____ancientEvent,
                     NAncientBgContainer ____ancientBgContainer, Control? ____ancientNameBanner)
@@ -83,6 +93,17 @@ internal static class AncientVisuals
                     int act = ancient.Owner!.RunState.CurrentActIndex + 1;
                     if (____ancientNameBanner != null)
                     {
+                        if (design.Replace && !design.ShowTitle) ____ancientNameBanner.Visible = false;
+                        if (design.Replace && design.ShowTitle)
+                        {
+                            const string origin = "{{p.Id}}_TitleOrigin";
+                            var header = ____ancientNameBanner;
+                            if (!header.HasMeta(origin)) header.SetMeta(origin, header.Position);
+                            header.PivotOffset = header.Size * 0.5f;
+                            header.Position = header.GetMeta(origin).AsVector2() + header.GetViewportRect().Size *
+                                new Vector2((float)design.TitleX, (float)design.TitleY) * 0.01f;
+                            header.Scale = Vector2.One * (float)(design.TitleScale / 100.0);
+                        }
                         if (design.Name.Length > 0)
                         {
                             var title = ____ancientNameBanner.GetNode<RichTextLabel>("%Title");
@@ -108,10 +129,15 @@ internal static class AncientVisuals
                         node.MouseFilter = Control.MouseFilterEnum.Ignore;
                         __instance.AddChild(node);
                         __instance.MoveChild(node, index);
-                        node.SetAnchorAndOffset(Side.Right, isPortrait ? 0.86f : 1f, 0f);
-                        node.SetAnchorAndOffset(Side.Bottom, isPortrait ? 0.73f : 1f, 0f);
-                        node.SetAnchorAndOffset(Side.Left, isPortrait ? 0.14f : 0f, 0f);
-                        node.SetAnchorAndOffset(Side.Top, isPortrait ? 0.03f : 0f, 0f);
+                        if (!isPortrait)
+                            node.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+                        else
+                        {
+                            node.SetAnchorAndOffset(Side.Right, 0.86f, 0f);
+                            node.SetAnchorAndOffset(Side.Bottom, 0.73f, 0f);
+                            node.SetAnchorAndOffset(Side.Left, 0.14f, 0f);
+                            node.SetAnchorAndOffset(Side.Top, 0.03f, 0f);
+                        }
                         if (node is TextureRect image) WorkshopAncientAnimation.Bind(image, act, isPortrait);
                     }
 
@@ -278,6 +304,36 @@ internal static class AncientVisuals
                         };
                 }
 
+                // The parent sort resets the child's rect and scale. Read its fresh native
+                // position only on that signal; deferred/repeated updates reuse that origin.
+                private static void ApplyDialogueTransform(VBoxContainer box, Scene design)
+                {
+                    const string key = "{{p.Id}}_Dialogue";
+                    const string originKey = key + "Origin";
+                    var content = box.GetParentOrNull<VBoxContainer>();
+                    var holder = content?.GetParentOrNull<Control>();
+                    if (holder != null) holder.ClipContents = false;
+                    void Place(bool sorted)
+                    {
+                        if (!GodotObject.IsInstanceValid(box)) return;
+                        if (sorted && box.IsVisibleInTree()) box.SetMeta(originKey, box.Position);
+                        var origin = box.GetMeta(originKey).AsVector2();
+                        var layout = box.GetMeta(key).AsVector4();
+                        var stage = box.GetViewportRect().Size;
+                        box.PivotOffset = box.Size * 0.5f;
+                        box.Position = origin + stage * new Vector2(layout.X, layout.Y) * 0.01f;
+                        box.Scale = Vector2.One * layout.Z;
+                    }
+                    if (!box.HasMeta(originKey))
+                    {
+                        box.SetMeta(originKey, box.Position);
+                        if (content != null)
+                            content.Connect(Container.SignalName.SortChildren, Callable.From(() => Place(true)));
+                    }
+                    box.SetMeta(key, new Vector4((float)design.BoxX, (float)design.BoxY, (float)(design.BoxScale / 100.0), 0f));
+                    Callable.From(() => Place(false)).CallDeferred();
+                }
+
                 [HarmonyPatch(typeof(NAncientEventLayout), nameof(NAncientEventLayout.SetDialogue)), HarmonyPostfix]
                 private static void StyleDialogue(AncientEventModel ____ancientEvent, VBoxContainer ____dialogueContainer)
                 {
@@ -289,7 +345,14 @@ internal static class AncientVisuals
                     bool tail = texture != null && image == null && design.BoxOpacity == 100;
                     foreach (NAncientDialogueLine line in ____dialogueContainer.GetChildren())
                     {
+                        // Do not let VBox fill stretch the row to the width of the options.
+                        line.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+                        line.CustomMinimumSize = new Vector2(0, design.BoxHeight);
+                        line.AddThemeConstantOverride("separation", design.AvatarGap);
                         var avatar = line.GetNode<Control>("%AncientIcon");
+                        avatar.CustomMinimumSize = new Vector2(design.AvatarSize, design.AvatarSize);
+                        avatar.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                        avatar.ZIndex = 2;
                         var icon = avatar.GetNode<TextureRect>("Icon");
                         var outline = icon.GetNode<TextureRect>("Outline");
                         outline.Hide();
@@ -297,9 +360,17 @@ internal static class AncientVisuals
                         icon.ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize;
                         icon.StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered;
                         icon.Texture = texture;
+                        icon.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+                        icon.OffsetLeft = (float)design.AvatarX;
+                        icon.OffsetRight = (float)design.AvatarX;
+                        icon.OffsetTop = (float)design.AvatarY;
+                        icon.OffsetBottom = (float)design.AvatarY;
                         icon.Visible = texture != null;
                         if (texture == null) avatar.Hide();
 
+                        var dialogueBoxMargin = line.GetNode<MarginContainer>("%DialogueContainer");
+                        dialogueBoxMargin.CustomMinimumSize = new Vector2(design.BoxWidth, design.BoxHeight);
+                        dialogueBoxMargin.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
                         // %Text is a sibling layer, so the native fade/click handling stays intact
                         // even when the bubble itself is fully transparent.
                         var bubble = line.GetNode<NinePatchRect>("%Bubble");
@@ -307,27 +378,42 @@ internal static class AncientVisuals
                         bubble.GetNode<NinePatchRect>("Shadow").Visible = tail;
                         if (image != null)
                         {
-                            bubble.PatchMarginLeft = bubble.PatchMarginRight = 0;
-                            bubble.PatchMarginTop = bubble.PatchMarginBottom = 0;
-                            bubble.AxisStretchHorizontal = bubble.AxisStretchVertical = NinePatchRect.AxisStretchMode.Stretch;
-                            bubble.Texture = image;
-                            bubble.RegionRect = new Rect2(Vector2.Zero, image.GetSize());
+                            // Fill the actual bubble, even for long lines or a non-4:1 skin.
+                            bubble.SelfModulate = Colors.Transparent;
+                            var picture = bubble.GetNodeOrNull<TextureRect>("WorkshopDialogueArt");
+                            if (picture == null)
+                            {
+                                picture = new TextureRect
+                                {
+                                    Name = "WorkshopDialogueArt",
+                                    MouseFilter = Control.MouseFilterEnum.Ignore,
+                                    ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                                    StretchMode = TextureRect.StretchModeEnum.Scale
+                                };
+                                bubble.AddChild(picture);
+                                picture.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+                            }
+                            picture.Texture = image;
+                            picture.SelfModulate = tint;
                         }
                         var left = line.GetNode<TextureRect>("%DialogueTailLeft");
                         left.Visible = tail;
                         left.SelfModulate = tint;
                         left.GetNode<TextureRect>("Shadow").Visible = tail;
                         line.GetNode<TextureRect>("%DialogueTailRight").Hide();
-                        if (!tail)
-                        {
-                            var margins = line.GetNode<MarginContainer>("%TextContainer");
-                            margins.AddThemeConstantOverride("margin_left", 20);
-                            margins.AddThemeConstantOverride("margin_right", 20);
-                        }
+                        var margins = line.GetNode<MarginContainer>("%TextContainer");
+                        margins.AddThemeConstantOverride("margin_left", tail ? Math.Max(40, design.TextPadX + 16) : design.TextPadX);
+                        margins.AddThemeConstantOverride("margin_right", design.TextPadX);
+                        margins.AddThemeConstantOverride("margin_top", design.TextPadY);
+                        margins.AddThemeConstantOverride("margin_bottom", design.TextPadY);
                         var text = line.GetNode<RichTextLabel>("%Text");
+                        text.CustomMinimumSize = new Vector2(Math.Max(80, design.BoxWidth - design.TextPadX * 2), 28);
+                        foreach (var font in new[] { "normal_font_size", "bold_font_size", "italics_font_size", "bold_italics_font_size", "mono_font_size" })
+                            text.AddThemeFontSizeOverride(font, design.FontSize);
                         text.AddThemeColorOverride("default_color", new Color(design.TextColor));
                         if (!tail) text.AddThemeColorOverride("font_shadow_color", Colors.Transparent);
                     }
+                    ApplyDialogueTransform(____dialogueContainer, design);
                 }
 
                 // The native layout requests the speaker icon again for every newly revealed line.

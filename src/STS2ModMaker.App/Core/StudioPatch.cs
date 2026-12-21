@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using static Maker.Core.Workspace;
 
 namespace Maker.Core;
@@ -9,19 +10,107 @@ sealed record StudioEdit(string Kind,string Id,string Field,string Value)
 {
     // Only the locally computed inverse may put deleted artwork back in its original slot.
     [JsonIgnore] internal int? RestoreIndex {get;init;}
+    [JsonIgnore] internal JsonNode? RestoreData {get;init;}
     [JsonIgnore] internal bool GeneratedArt {get;init;}
     // Never trust image data from a generated edit. Rehydrate it locally from before/after snapshots.
     [JsonIgnore] internal string? LocalValue {get;init;}
     [JsonIgnore] internal bool RemoveEmptyScene {get;init;}
+    [JsonIgnore] internal bool Undoing {get;init;}
+    // The original turn's target, not a later revision's object, is the base of a nested undo.
+    [JsonIgnore] internal string? UndoBase {get;init;}
 }
 
 static class StudioPatch
 {
-    static readonly JsonSerializerOptions Strict=new(Json) {
+    internal static readonly JsonSerializerOptions Strict=new(Json) {
         PropertyNameCaseInsensitive=false,NumberHandling=JsonNumberHandling.Strict,
         RespectNullableAnnotations=true,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow
     };
-    static JsonObject Tree(Project p)=>JsonSerializer.SerializeToNode(p,Json)!.AsObject();
+    // Build the editable nodes without encoding PNGs, audio, frames or skeleton files.
+    // Attach those as immutable string references only; never mutate the caller's project.
+    static readonly JsonSerializerOptions Metadata=MetadataOptions();
+    static JsonSerializerOptions MetadataOptions()
+    {
+        var resolver=new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(type=>{
+            foreach(var prop in type.Properties)
+                if(type.Type==typeof(Item) && prop.Name=="png" ||
+                   type.Type==typeof(CharacterMotion) && prop.Name is "images" or "frames" or "spine" ||
+                   type.Type==typeof(AncientScene) && prop.Name is "background" or "portrait" or "avatar" or "dialogueBox" or "voice" or "farewellVoice")
+                    prop.ShouldSerialize=static (_,_)=>false;
+        });
+        return new JsonSerializerOptions(Json){TypeInfoResolver=resolver,WriteIndented=false};
+    }
+    static JsonObject Tree(Project p)
+    {
+        var root=JsonSerializer.SerializeToNode(p,Metadata)!.AsObject();
+        static JsonObject Map(Dictionary<string,string> data)
+        {
+            var map=new JsonObject();
+            foreach(var (key,value) in data)map[key]=value;
+            return map;
+        }
+        for(int n=0;n<p.Items.Count;n++)
+        {
+            var i=p.Items[n];
+            var node=root["items"]![n]!;
+            node["png"]=i.Png;
+            if(i.Motion is not {} m)continue;
+            var motion=node["motion"]!;
+            motion["images"]=Map(m.Images);
+            motion["spine"]=Map(m.Spine);
+            var frames=new JsonObject();
+            foreach(var (slot,values) in m.Frames)
+                frames[slot]=new JsonArray([..values.Select(value=>JsonValue.Create(value))]);
+            motion["frames"]=frames;
+        }
+        for(int n=0;n<p.AncientScenes.Count;n++)
+        {
+            var s=p.AncientScenes[n];
+            var node=root["ancientScenes"]![n]!;
+            node["background"]=s.Background;node["portrait"]=s.Portrait;node["avatar"]=s.Avatar;
+            node["dialogueBox"]=s.DialogueBox;node["voice"]=s.Voice;node["farewellVoice"]=s.FarewellVoice;
+        }
+        return root;
+    }
+
+    static Project Materialize(JsonObject root)
+    {
+        static JsonNode? Take(JsonNode node,string field)
+        {
+            node.AsObject().Remove(field,out var value);
+            return value;
+        }
+        static string Read(JsonNode row,string field)=>Take(row,field)?.GetValue<string>()??"";
+        static Dictionary<string,string> Map(JsonNode motion,string key)=>
+            Take(motion,key)!.AsObject().ToDictionary(x=>x.Key,x=>x.Value!.GetValue<string>());
+        var images=root["items"]!.AsArray().Select(i=>Read(i!,"png")).ToArray();
+        var motions=new Dictionary<int,CharacterMotion>();
+        for(int n=0;n<images.Length;n++)
+        {
+            if(Take(root["items"]![n]!,"motion") is not {} motion)continue;
+            var parts=Map(motion,"images");
+            var spine=Map(motion,"spine");
+            var frames=Take(motion,"frames")!.AsObject().ToDictionary(x=>x.Key,
+                x=>x.Value!.AsArray().Select(v=>v!.GetValue<string>()).ToList());
+            var m=motion.Deserialize<CharacterMotion>(Strict)!;
+            m.Images=parts;m.Spine=spine;m.Frames=frames;
+            motions.Add(n,m);
+        }
+        var scenes=root["ancientScenes"]!.AsArray().Select(s=>(Read(s!,"background"),Read(s!,"portrait"),
+            Read(s!,"avatar"),Read(s!,"dialogueBox"),Read(s!,"voice"),Read(s!,"farewellVoice"))).ToArray();
+        var result=root.Deserialize<Project>(Strict)!;
+        for(int n=0;n<images.Length;n++)result.Items[n].Png=images[n];
+        foreach(var (index,motion) in motions)result.Items[index].Motion=motion;
+        for(int n=0;n<scenes.Length;n++)
+        {
+            var s=result.AncientScenes[n];
+            (s.Background,s.Portrait,s.Avatar,s.DialogueBox,s.Voice,s.FarewellVoice)=scenes[n];
+        }
+        return result;
+    }
+
+    internal static Project DeepCopy(Project project)=>Materialize(Tree(project));
     static Dictionary<(string Kind,string Id),JsonObject> Index(JsonObject root)
     {
         var map=new Dictionary<(string,string),JsonObject>{[("project",root["id"]!.GetValue<string>())]=root};
@@ -42,8 +131,67 @@ static class StudioPatch
         return Encode($"PNG · {Size(16)} × {Size(20)}");
     }
 
+    // Rebase only changed leaves of composite settings (crop, event choices, motion tracks).
+    // Replacements of primitive fields still win, even if they have since changed again.
+    static JsonNode? Overlay(JsonNode? prior,JsonNode? live,JsonNode? wanted)
+    {
+        if(prior is JsonObject original && live is JsonObject current && wanted is JsonObject changes)
+        {
+            var result=current.DeepClone().AsObject();
+            foreach(var (name,value) in changes)
+                if(!JsonNode.DeepEquals(original[name],value))
+                    result[name]=Overlay(original[name],current[name],value);
+            foreach(var name in original.Select(p=>p.Key).Except(changes.Select(p=>p.Key)))result.Remove(name);
+            return result;
+        }
+        if(prior is JsonArray a && live is JsonArray b && wanted is JsonArray c)
+        {
+            if(JsonNode.DeepEquals(a,b) || JsonNode.DeepEquals(b,c))return c.DeepClone();
+            // Ordered children have no IDs. Keep independent edits at stable indices and
+            // preserve appends on both sides. Match an unchanged suffix across a splice.
+            int first=0,end=0;
+            while(first<Math.Min(a.Count,c.Count) && JsonNode.DeepEquals(a[first],c[first]))first++;
+            while(end<Math.Min(a.Count,c.Count)-first && JsonNode.DeepEquals(a[a.Count-end-1],c[c.Count-end-1]))end++;
+            int oldCount=a.Count-first-end,newCount=c.Count-first-end;
+            var result=b.DeepClone().AsArray();
+            if(oldCount==newCount && first+oldCount<=result.Count)
+            {
+                for(int n=first;n<first+oldCount;n++)
+                    if(!JsonNode.DeepEquals(a[n],c[n]))result[n]=Overlay(a[n],b[n],c[n]);
+            }
+            else
+            {
+                // The same cascade may already have removed a reference. Never delete
+                // the next surviving card/effect just because it moved into that index.
+                for(int n=first;n<first+oldCount;n++)
+                {
+                    bool Same(JsonNode? item)=>JsonNode.DeepEquals(item,a[n]);
+                    if(result.Count(Same)>c.Count(Same))result.Remove(result.First(Same));
+                }
+                for(int n=first;n<first+newCount;n++)
+                {
+                    bool Same(JsonNode? item)=>JsonNode.DeepEquals(item,c[n]);
+                    if(result.Count(Same)<c.Count(Same))result.Insert(Math.Min(n,result.Count),c[n]?.DeepClone());
+                }
+            }
+            return result;
+        }
+        return wanted?.DeepClone();
+    }
+
+    static JsonNode? Rebase(StudioEdit edit,JsonNode? prior,JsonNode? live,JsonNode? wanted)=>
+        Overlay(edit.UndoBase is {} json?JsonNode.Parse(json):prior,live,wanted);
+
+    static void MergeAddition(JsonNode current,JsonObject added,JsonNode defaults)
+    {
+        foreach(var (name,value) in added)
+            if(name is not ("id" or "kind" or "act") && !JsonNode.DeepEquals(value,defaults[name]))
+                current[name]=Overlay(name=="motion"?JsonSerializer.SerializeToNode(new CharacterMotion(),Json):defaults[name],
+                    current[name],value);
+    }
+
     // Scene layers are independent merge slots. Undoing one must not clear another task's changes.
-    static void PatchLayer(JsonObject source,JsonObject target,StudioEdit edit)
+    static void PatchLayer(JsonObject source,JsonObject target,StudioEdit edit,bool overwrite)
     {
         var parts=edit.Field.Split('.');
         int act=int.Parse(parts[1]);
@@ -52,7 +200,7 @@ static class StudioPatch
         var old=Find(source);
         var live=Find(target);
         string Value(JsonNode? scene)=>scene==null?"":scene[slot]!.GetValue<string>();
-        if(old!=null && live==null || Value(old)!=Value(live))
+        if(!overwrite && (old!=null && live==null || Value(old)!=Value(live)))
             throw new InvalidOperationException($"修改冲突：第{act}章 {slot} 已有其他改动，本轮未覆盖。");
         var rows=target["ancientScenes"]!.AsArray();
         if(live==null)
@@ -65,7 +213,7 @@ static class StudioPatch
             rows.Remove(live);
     }
 
-    static void CheckArrays(JsonNode? value)
+    internal static void CheckArrays(JsonNode? value)
     {
         // RespectNullableAnnotations does not cover the elements of generic collections.
         if(value is JsonArray array)
@@ -74,109 +222,195 @@ static class StudioPatch
             foreach(var entry in obj)CheckArrays(entry.Value);
     }
 
-    static void Scene(JsonObject source,JsonObject target,StudioEdit edit,JsonNode? value)
+    internal static bool SceneText(string field)=>field is "name" or "subtitle" or "dialogue" or "farewell";
+    static bool SceneFit(string field)=>field is "backgroundFit" or "portraitFit" or "avatarFit" or "dialogueBoxFit";
+    internal static int Act(string id)=>id is "1" or "2" or "3"?id[0]-'0':throw new ArgumentException("先古 ID 须为章节 1、2 或 3。");
+
+    static void Scene(JsonObject source,JsonObject target,StudioEdit edit,JsonNode? value,bool overwrite)
     {
-        if(edit.Id is not ("1" or "2" or "3"))throw new ArgumentException("请指定第一至第三章。");
-        int act=int.Parse(edit.Id);
-        if(edit.Field is "name" or "subtitle" or "dialogue" or "farewell" && value!=null)
+        int act=Act(edit.Id);
+        var rows=target["ancientScenes"]!.AsArray();
+        bool Matches(JsonNode? row)=>row!["act"]!.GetValue<int>()==act;
+        var current=rows.SingleOrDefault(Matches);
+        var original=source["ancientScenes"]!.AsArray().SingleOrDefault(Matches);
+        if(SceneFit(edit.Field) && value is JsonObject || SceneDesign.Fields.Contains(edit.Field) && value!=null)
         {
-            PatchLayer(source,target,edit with{Field=$"ancientScenes.{act}.{edit.Field}",LocalValue=value.GetValue<string>()});
+            var empty=new AncientScene{Act=act};
+            var defaults=JsonSerializer.SerializeToNode(empty,Json)!;
+            var prior=(original??defaults)[edit.Field];
+            if(!overwrite && (original!=null && current==null ||
+               !JsonNode.DeepEquals(prior,(current??defaults)[edit.Field])))
+                throw new InvalidOperationException($"修改冲突：第{act}章 {edit.Field} 已变化。");
+            if(current==null){current=defaults.DeepClone();rows.Add(current);}
+            current[edit.Field]=overwrite?Rebase(edit,prior,current[edit.Field],value):value;
+            if(edit.RemoveEmptyScene && JsonNode.DeepEquals(current,defaults))rows.Remove(current);
             return;
         }
-        if(!SceneDesign.Fields.Contains(edit.Field)||value==null)throw new ArgumentException("未知的先古字段："+edit.Field);
-        var rows=target["ancientScenes"]!.AsArray();
-        bool Match(JsonNode? n)=>n!["act"]!.GetValue<int>()==act;
-        var before=source["ancientScenes"]!.AsArray().SingleOrDefault(Match);
-        var now=rows.SingleOrDefault(Match);
-        var defaults=JsonSerializer.SerializeToNode(new AncientScene{Act=act},Json)!;
-        if(before!=null && now==null || !JsonNode.DeepEquals((before??defaults)[edit.Field],(now??defaults)[edit.Field]))
-            throw new InvalidOperationException("修改冲突：先古场景已被其他任务修改。");
-        if(now==null){now=defaults.DeepClone();rows.Add(now);}
-        now[edit.Field]=value;
-        if(edit.RemoveEmptyScene && JsonNode.DeepEquals(now,defaults))rows.Remove(now);
+        if(SceneText(edit.Field) && value?.GetValueKind()==JsonValueKind.String)
+        {
+            PatchLayer(source,target,edit with{Field=$"ancientScenes.{act}.{edit.Field}",LocalValue=value.GetValue<string>()},overwrite);
+            return;
+        }
+        if(!overwrite && !JsonNode.DeepEquals(current,original))throw new InvalidOperationException($"修改冲突：第{act}章场景已变化。");
+        if(edit.Field=="$delete" && (current!=null || overwrite))
+        {
+            if(current!=null)rows.Remove(current);
+        }
+        else if(edit.Field=="$add" && (current==null || overwrite) && value is JsonObject data &&
+            (edit.RestoreIndex!=null || data.All(k=>SceneText(k.Key)||SceneFit(k.Key)||SceneDesign.Fields.Contains(k.Key))))
+        {
+            data["act"]=act;
+            if(current==null)rows.Insert(Math.Min(rows.Count,edit.RestoreIndex??rows.Count),data);
+            else MergeAddition(current,data,JsonSerializer.SerializeToNode(new AncientScene{Act=act},Json)!);
+        }
+        else throw new ArgumentException("先古场景变更无效。");
     }
 
-    static void MotionSlot(JsonObject old,JsonObject current,StudioEdit edit)
+    static void MotionSlot(JsonObject old,JsonObject current,StudioEdit edit,bool overwrite)
     {
-        var parts=edit.Field.Split('.');
-        string group=parts[1],slot=parts[2];
+        var parts=edit.Field.Split('.',3); // Spine filenames may contain dots.
+        string group=parts[1];
         var prior=old["motion"];
         var motion=current["motion"];
-        if(prior!=null&&motion==null || !JsonNode.DeepEquals(prior?[group]?[slot],motion?[group]?[slot]) ||
-            group=="frames" && motion!=null && motion["mode"]!.GetValue<string>()!="frames")
-            throw new InvalidOperationException("修改冲突：角色动作或素材已变化。");
         var defaults=JsonSerializer.SerializeToNode(new CharacterMotion(),Json)!;
+        JsonNode? Existing(JsonNode? row)=>parts.Length==2?row?[group]:row?[group]?[parts[2]];
+        if(!overwrite && (prior!=null&&motion==null || !JsonNode.DeepEquals(Existing(prior??defaults),Existing(motion??defaults))))
+            throw new InvalidOperationException("修改冲突：角色动作或素材已变化。");
         if(motion==null)current["motion"]=motion=defaults.DeepClone();
-        var items=motion[group]!.AsObject();
-        if(edit.LocalValue=="")items.Remove(slot);
-        else items[slot]=group=="frames"?JsonNode.Parse(edit.LocalValue!):JsonValue.Create(edit.LocalValue);
+        if(parts.Length==2)
+            motion[group]=overwrite?Rebase(edit,(prior??defaults)[group],motion[group],edit.RestoreData):edit.RestoreData!.DeepClone();
+        else
+        {
+            var items=motion[group]!.AsObject();
+            string slot=parts[2];
+            if(edit.LocalValue=="")items.Remove(slot);
+            else if(edit.RestoreData!=null)items[slot]=edit.RestoreData.DeepClone();
+            else if(group=="frames")
+            {
+                items[slot]=JsonNode.Parse(edit.LocalValue!);
+                motion["mode"]="frames";
+            }
+            else items[slot]=edit.LocalValue;
+        }
         if(edit.RemoveEmptyScene && JsonNode.DeepEquals(motion,defaults))current["motion"]=null;
     }
 
     static IEnumerable<StudioEdit> MotionChanges(string id,JsonNode? from,JsonNode? to)
     {
-        foreach(var group in new[]{"images","frames"})
-        foreach(var slot in (group=="frames"?CharacterAssets.Actions:CharacterAssets.Parts).Keys)
+        if(from==null && to==null)yield break;
+        var defaults=JsonSerializer.SerializeToNode(new CharacterMotion(),Json)!;
+        var before=from??defaults;
+        var after=to??defaults;
+        bool changed=false;
+        foreach(var (group,value) in after.AsObject())
         {
-            var value=to?[group]?[slot];
-            if(JsonNode.DeepEquals(from?[group]?[slot],value))continue;
-            string media=value==null?"":group=="frames"?value.ToJsonString(Json):value.GetValue<string>();
-            string summary=group=="frames"?Encode($"{CharacterAssets.Actions[slot]} · {value?.AsArray().Count??0} 帧"):PngSummary(media);
-            yield return new StudioEdit("character",id,"motion."+group+"."+slot,summary){LocalValue=media,RemoveEmptyScene=to==null};
+            if(group is not ("images" or "frames" or "spine"))
+            {
+                if(JsonNode.DeepEquals(before[group],value))continue;
+                changed=true;
+                yield return new StudioEdit("character",id,"motion."+group,value!.ToJsonString(Json))
+                    {RestoreData=value,RemoveEmptyScene=to==null};
+                continue;
+            }
+            var old=before[group]!.AsObject();
+            var slots=value!.AsObject();
+            foreach(string slot in slots.Select(k=>k.Key).Union(old.Select(k=>k.Key)))
+            {
+                var data=slots[slot];
+                if(JsonNode.DeepEquals(old[slot],data))continue;
+                changed=true;
+                string summary=group switch {
+                    "frames"=>Encode($"{CharacterAssets.Actions[slot]} · {data?.AsArray().Count??0} 帧"),
+                    "spine"=>Encode(data==null?"移除骨骼文件":"替换骨骼文件"),
+                    _=>PngSummary(data?.GetValue<string>()??"")
+                };
+                yield return new StudioEdit("character",id,"motion."+group+"."+slot,summary)
+                    {RestoreData=data,LocalValue=data==null?"":null,RemoveEmptyScene=to==null};
+            }
         }
+        if(!changed && (from==null || to==null))
+            yield return new StudioEdit("character",id,"motion.mode",Encode("frames"))
+                {RestoreData=defaults["mode"],RemoveEmptyScene=to==null};
     }
 
     static JsonObject Settings(AncientScene s)=>JsonSerializer.SerializeToNode(new {
-        s.ReplaceOriginal,s.ShowAvatar,s.BoxColor,s.TextColor,s.BoxOpacity,s.Volume,s.PortraitMotion,s.BackgroundMotion
+        s.ReplaceOriginal,s.ShowAvatar,s.BoxColor,s.TextColor,s.BoxOpacity,s.BoxX,s.BoxY,s.BoxScale,
+        s.BoxWidth,s.BoxHeight,s.TextPadX,s.TextPadY,s.FontSize,s.AvatarSize,s.AvatarGap,s.AvatarX,s.AvatarY,
+        s.ShowTitle,s.TitleX,s.TitleY,s.TitleScale,
+        s.Volume,s.PortraitMotion,s.BackgroundMotion
     },Json)!.AsObject();
 
-    public static Project Apply(Project baseline,Project current,IReadOnlyList<StudioEdit> edits,bool allowDelete)
+    public static Project Apply(Project baseline,Project current,IReadOnlyList<StudioEdit> edits,bool allowDelete=true,bool overwrite=false)
     {
         if(current.Id!=baseline.Id)throw new InvalidOperationException("当前工程已切换。");
         var source=Tree(baseline);
         var target=Tree(current);
         var originals=Index(source);
         var live=Index(target);
-        var grouped=edits.GroupBy(e=>(e.Kind,Id:e.Kind=="project" && e.Id==""?baseline.Id:e.Kind=="ancient"?e.Id:Id(e.Id)));
+        var grouped=edits.GroupBy(e=>(e.Kind,Id:e.Kind switch{"project" when e.Id==""=>baseline.Id,"ancient"=>e.Id,_=>Id(e.Id)}));
         foreach(var group in grouped)
         {
             var (kind,id)=group.Key;
-            if(group.Count()>1 && (group.Any(e=>e.Field is "$add" or "$delete") || group.DistinctBy(e=>e.Field).Count()!=group.Count()))
+            bool addition=group.Any(e=>e.Field=="$add");
+            bool AlongsideAdd(StudioEdit e)=>e.Field is "$add" or "artFit" ||
+                e.LocalValue!=null && e.Field=="png" ||
+                (e.LocalValue!=null || e.RestoreData!=null) && kind=="character" && e.Field.StartsWith("motion.");
+            if(group.Count()>1 && (group.Any(e=>e.Field=="$delete" || addition&&!AlongsideAdd(e)) ||
+                group.DistinctBy(e=>e.Field).Count()!=group.Count()))
                 throw new ArgumentException($"请勿重复修改同一字段或混用新增、删除与编辑：{kind}/{id}。");
-            if(kind=="relic" && originals.TryGetValue(group.Key,out var original) && live.TryGetValue(group.Key,out var currentItem) &&
-               group.Any(e=>e.Field is "art" or "png") &&
-               (!JsonNode.DeepEquals(original["art"],currentItem["art"]) || !JsonNode.DeepEquals(original["png"],currentItem["png"])))
+            if(!overwrite && kind is "relic" or "card" or "potion" or "character" or "event" && originals.TryGetValue(group.Key,out var original) && live.TryGetValue(group.Key,out var currentItem) &&
+               group.Any(e=>e.Field is "art" or "png" or "motion.images.portrait") &&
+               (!JsonNode.DeepEquals(original["art"],currentItem["art"]) || original["png"]!.GetValue<string>()!=currentItem["png"]!.GetValue<string>()))
                 throw new InvalidOperationException($"修改冲突：{id} 的图标已被其他任务更换，本轮未覆盖。");
-            foreach(var e in group)
+            if(!overwrite && kind=="character" && group.Any(e=>e.Field=="motion.mode" || e.Field.StartsWith("motion.frames.")) &&
+                !JsonNode.DeepEquals(originals.GetValueOrDefault(group.Key)?["motion"]?["mode"],live.GetValueOrDefault(group.Key)?["motion"]?["mode"]))
+                throw new InvalidOperationException($"修改冲突：{id} 的动画模式已变化。");
+            foreach(var e in group.OrderByDescending(e=>e.Field=="$add").ThenBy(e=>e.Field=="motion.mode"))
             {
                 string field=e.Field,path=$"{kind}/{id}.{field}";
                 InvalidOperationException Conflict()=>new($"修改冲突：{path} 已有其他改动，本轮未覆盖。");
                 ArgumentException Bad()=>new($"不允许的变更：{path}。");
                 if(kind=="project" && e.LocalValue!=null)
                 {
-                    PatchLayer(source,target,e);
+                    PatchLayer(source,target,e,overwrite);
                     continue;
                 }
-                var value=JsonNode.Parse(e.Value,documentOptions:new(){AllowDuplicateProperties=false});
+                var value=e.RestoreData?.DeepClone()??JsonNode.Parse(e.Value,documentOptions:new(){AllowDuplicateProperties=false});
                 CheckArrays(value);
                 bool deleting=field=="$delete";
                 if(deleting && (!allowDelete || value!=null))throw Bad();
-                if(kind=="ancient"){
-                    Scene(source,target,e,value);
+                if(kind=="template")
+                {
+                    if(!allowDelete || GameDecompiler.PresetName(id)=="" ||
+                       !deleting && (field!="hidden" || value?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False)))throw Bad();
+                    if(!overwrite && baseline.HiddenAncientTemplates.Contains(id)!=current.HiddenAncientTemplates.Contains(id))throw Conflict();
+                    var hidden=target["hiddenAncientTemplates"]!.AsArray();
+                    var entry=hidden.SingleOrDefault(v=>v!.GetValue<string>()==id);
+                    if(deleting || value!.GetValue<bool>())
+                    {
+                        if(entry==null)hidden.Insert(Math.Min(hidden.Count,e.RestoreIndex??hidden.Count),JsonValue.Create(id));
+                    }
+                    else if(entry!=null)hidden.Remove(entry);
+                    continue;
+                }
+                if(field=="hiddenAncientTemplates" && (!allowDelete || edits.Any(d=>d.Kind=="template")))throw Bad();
+                if(kind=="ancient")
+                {
+                    Scene(source,target,e,value,overwrite);
                     continue;
                 }
                 if(kind=="framework")
                 {
                     var files=target["framework"]!.AsObject();
-                    if(!JsonNode.DeepEquals(source["framework"]![id],files[id]))throw Conflict();
+                    if(!overwrite && !JsonNode.DeepEquals(source["framework"]![id],files[id]))throw Conflict();
                     if(deleting)
                     {
-                        if(!files.Remove(id))throw Bad();
+                        if(!files.Remove(id) && !overwrite)throw Bad();
                     }
                     else
                     {
                         if(field!="code" || value?.GetValueKind()!=JsonValueKind.String)throw Bad();
-                        if(e.RestoreIndex is int index)files.Insert(Math.Min(index,files.Count),id,value);
+                        if(e.RestoreIndex is int index && !files.ContainsKey(id))files.Insert(Math.Min(index,files.Count),id,value);
                         else files[id]=value;
                     }
                     continue;
@@ -186,45 +420,79 @@ static class StudioPatch
                 if(field=="$add")
                 {
                     if(kind=="project" || value is not JsonObject added)throw Bad();
-                    if(now!=null || baseline.Items.Any(i=>i.Id.Equals(id,StringComparison.OrdinalIgnoreCase)) ||
-                        baseline.Powers.Any(p=>p.Id.Equals(id,StringComparison.OrdinalIgnoreCase)))throw Conflict();
+                    if(!overwrite && (now!=null || baseline.Items.Any(i=>i.Id.Equals(id,StringComparison.OrdinalIgnoreCase)) ||
+                        baseline.Powers.Any(p=>p.Id.Equals(id,StringComparison.OrdinalIgnoreCase))))throw Conflict();
                     if(added.ContainsKey("id") && added["id"]?.GetValue<string>()!=id ||
                        added.ContainsKey("kind") && added["kind"]?.GetValue<string>()!=kind ||
                        e.RestoreIndex==null && added.Any(k=>Media(k.Key)))throw Bad();
+                    if(e.LocalValue!=null)added["png"]=e.LocalValue;
                     added["id"]=id;
                     if(kind=="power")added.Remove("kind");else added["kind"]=kind;
-                    var rows=target[kind=="power"?"powers":"items"]!.AsArray();
-                    rows.Insert(Math.Min(e.RestoreIndex??rows.Count,rows.Count),added);
+                    if(now!=null)
+                    {
+                        var defaults=kind=="power"?JsonSerializer.SerializeToNode(new ProjectPower(),Json)!:
+                            JsonSerializer.SerializeToNode(new Item(),Json)!;
+                        MergeAddition(now,added,defaults);
+                    }
+                    else
+                    {
+                        var rows=target[kind=="power"?"powers":"items"]!.AsArray();
+                        rows.Insert(Math.Min(e.RestoreIndex??rows.Count,rows.Count),added);
+                    }
+                    if(group.Count()>1)
+                    {
+                        added["png"]??="";
+                        added["artFit"]??=JsonSerializer.SerializeToNode(new ArtFit(),Json);
+                        originals[group.Key]=JsonSerializer.SerializeToNode(new Item(),Json)!.AsObject();
+                        live[group.Key]=now??added;
+                    }
                     continue;
                 }
-                if(old==null)throw Bad();
-                if(now==null)throw Conflict();
                 if(deleting)
                 {
                     if(kind=="project")throw Bad();
-                    if(!JsonNode.DeepEquals(old,now))throw Conflict();
-                    now.Parent!.AsArray().Remove(now);
+                    if(!overwrite && old==null)throw Bad();
+                    if(!overwrite && !JsonNode.DeepEquals(old,now))throw Conflict();
+                    if(now!=null)now.Parent!.AsArray().Remove(now);
                     continue;
                 }
-                if(kind=="character" && field.StartsWith("motion.") && e.LocalValue!=null)
+                if(old==null)throw Bad();
+                if(now==null)
                 {
-                    MotionSlot(old,now,e);
+                    if(!overwrite)throw Conflict();
+                    // A concurrent delete removed the edit's target. Recover this one row,
+                    // not the rest of the old project, before applying its pending changes.
+                    var rows=target[kind=="power"?"powers":"items"]!.AsArray();
+                    live[group.Key]=now=old.DeepClone().AsObject();
+                    rows.Insert(Math.Min(old.GetElementIndex(),rows.Count),now);
+                }
+                if(kind=="character" && field.StartsWith("motion.") && (e.LocalValue!=null || e.RestoreData!=null))
+                {
+                    MotionSlot(old,now,e,overwrite);
                     continue;
                 }
-                if(field=="png" && kind is "relic" or "card" or "potion" or "character" or "event" or "monster" && e.LocalValue!=null)
+                if(kind=="character" && field=="motion.mode" && (now["motion"]!=null || overwrite) && value?.GetValueKind()==JsonValueKind.String)
                 {
-                    if(!JsonNode.DeepEquals(old[field],now[field]))throw Conflict();
+                    MotionSlot(old,now,e with{RestoreData=value},overwrite);
+                    continue;
+                }
+                if(field=="png" && now.ContainsKey("png") && e.LocalValue!=null)
+                {
+                    if(!overwrite && old[field]!.GetValue<string>()!=now[field]!.GetValue<string>())throw Conflict();
                     now[field]=e.LocalValue;
                     continue;
                 }
                 if(Reserved(field) || field=="art" && !e.GeneratedArt ||
                    !old.ContainsKey(field) && !(field=="customPower" && kind is "card" or "relic") ||
                    value==null && (field!="customPower" || !allowDelete))throw Bad();
-                if(!JsonNode.DeepEquals(old[field],now[field]))throw Conflict();
-                now[field]=value;
+                if(!overwrite && !JsonNode.DeepEquals(old[field],now[field]))throw Conflict();
+                now[field]=overwrite?Rebase(e,old[field],now[field],value):value;
             }
         }
-        var result=target.Deserialize<Project>(Strict)!;
+        var result=Materialize(target);
+        ProjectCompletion.UnlinkRemoved(current,result);
+        if(overwrite && edits.Any(e=>e.Field=="$delete"))ProjectCompletion.UnlinkRemoved(baseline,result);
+        if(!edits.Any(e=>e.Undoing))GameDecompiler.RememberReplacements(current,result);
         ProjectStore.Check(result);
         return result;
     }
@@ -234,6 +502,10 @@ static class StudioPatch
         if(before.Id!=after.Id)throw new InvalidOperationException("不能修改工程 ID。");
         var old=Index(Tree(before));
         var next=Index(Tree(after));
+        foreach(var id in before.HiddenAncientTemplates.Except(after.HiddenAncientTemplates))
+            yield return new("template",id,"hidden","false");
+        foreach(var id in after.HiddenAncientTemplates.Except(before.HiddenAncientTemplates))
+            yield return new StudioEdit("template",id,"hidden","true"){RestoreIndex=restoring?after.HiddenAncientTemplates.IndexOf(id):null};
         foreach(var (kind,id) in old.Keys.Except(next.Keys))yield return new(kind,id,"$delete","null");
         JsonNode? powerDefaults=null,itemDefaults=null;
         foreach(var ((kind,id),obj) in next)
@@ -241,7 +513,7 @@ static class StudioPatch
             if(!old.TryGetValue((kind,id),out var prior))
             {
                 if(restoring)
-                    yield return new StudioEdit(kind,id,"$add",obj.ToJsonString(Json)){RestoreIndex=obj.GetElementIndex()};
+                    yield return new StudioEdit(kind,id,"$add","{}"){RestoreIndex=obj.GetElementIndex(),RestoreData=obj};
                 else
                 {
                     var defaults=kind=="power"?(powerDefaults??=JsonSerializer.SerializeToNode(new ProjectPower(),Json)):
@@ -249,25 +521,55 @@ static class StudioPatch
                     var added=new JsonObject();
                     foreach(var (name,value) in obj)
                         if(!Reserved(name) && !JsonNode.DeepEquals(value,defaults![name]))added[name]=value?.DeepClone();
-                    yield return new(kind,id,"$add",added.ToJsonString(Json));
+                    yield return new StudioEdit(kind,id,"$add",added.ToJsonString(Json))
+                        {LocalValue=obj["png"]?.GetValue<string>(),RestoreIndex=obj.GetElementIndex()};
+                    if(kind=="character")
+                        foreach(var edit in MotionChanges(id,null,obj["motion"]))yield return edit;
                 }
                 continue;
             }
             if(kind=="character")
                 foreach(var edit in MotionChanges(id,prior["motion"],obj["motion"]))yield return edit;
-            if(kind is "relic" or "card" or "potion" or "character" or "event" or "monster" && !JsonNode.DeepEquals(prior["png"],obj["png"]))
+            if(prior["png"] is {} priorPng && priorPng.GetValue<string>()!=obj["png"]!.GetValue<string>())
             {
                 var png=obj["png"]!.GetValue<string>();
                 yield return new StudioEdit(kind,id,"png",PngSummary(png)){LocalValue=png};
             }
             foreach(string field in obj.Select(x=>x.Key).Union(prior.Select(x=>x.Key)))
-                if(!Reserved(field) && !JsonNode.DeepEquals(prior[field],obj[field]))
+                if(field!="hiddenAncientTemplates" && !Reserved(field) && !JsonNode.DeepEquals(prior[field],obj[field]))
                     yield return new StudioEdit(kind,id,field,obj[field]?.ToJsonString(Json)??"null"){GeneratedArt=field=="art"};
         }
         foreach(int act in after.AncientScenes.Select(s=>s.Act).Union(before.AncientScenes.Select(s=>s.Act)))
         {
             var a=before.AncientScenes.SingleOrDefault(s=>s.Act==act);
             var b=after.AncientScenes.SingleOrDefault(s=>s.Act==act);
+            if(b==null && !restoring)
+            {
+                yield return new("ancient",act.ToString(),"$delete","null");
+                continue;
+            }
+            if(a==null && restoring)
+            {
+                int positionInScenes=after.AncientScenes.IndexOf(b!);
+                yield return new StudioEdit("ancient",act.ToString(),"$add","{}"){
+                    RestoreIndex=positionInScenes,RestoreData=next[("project",after.Id)]["ancientScenes"]![positionInScenes]};
+                continue;
+            }
+            if(a==null || b==null)
+            {
+                var scene=a==null?next[("project",after.Id)]["ancientScenes"]![after.AncientScenes.IndexOf(b!)]:
+                    old[("project",before.Id)]["ancientScenes"]![before.AncientScenes.IndexOf(a)];
+                if(JsonNode.DeepEquals(scene,JsonSerializer.SerializeToNode(new AncientScene{Act=act},Json)))
+                {
+                    yield return new("ancient",act.ToString(),a==null?"$add":"$delete",a==null?"{}":"null");
+                    continue;
+                }
+            }
+            var fallback=new ArtFit();
+            foreach(var (field,from,to) in new[]{("backgroundFit",a?.BackgroundFit,b?.BackgroundFit),("portraitFit",a?.PortraitFit,b?.PortraitFit),
+                ("avatarFit",a?.AvatarFit,b?.AvatarFit),("dialogueBoxFit",a?.DialogueBoxFit,b?.DialogueBoxFit)})
+                if((from??fallback)!=(to??fallback))
+                    yield return new StudioEdit("ancient",act.ToString(),field,Encode(to??fallback)){RemoveEmptyScene=b==null};
             var start=Settings(a??new AncientScene());
             var end=Settings(b??new AncientScene());
             foreach(var key in SceneDesign.Fields)
@@ -297,8 +599,12 @@ static class StudioPatch
     public static StudioEdit[] Inverse(Project before,Project after,IReadOnlyList<StudioEdit> edits)
     {
         (string,string,string) Slot(StudioEdit e)=>(e.Kind,e.Kind=="project"?before.Id:e.Id,
-            e.Kind=="framework" || e.Field is "$add" or "$delete"?"":e.Field);
-        var slots=edits.Select(e=>e.Kind=="ancient" && e.Field is "name" or "subtitle" or "dialogue" or "farewell" ? ("project",before.Id,$"ancientScenes.{e.Id}.{e.Field}"):Slot(e)).ToHashSet();
-        return Changes(after,before,true).Where(e=>slots.Contains(Slot(e))).ToArray();
+            e.Kind=="template"?"hidden":e.Kind=="framework" || e.Field is "$add" or "$delete"?"":e.Field);
+        var slots=edits.ToDictionary(e=>e.Kind=="ancient" && SceneText(e.Field)
+            ? ("project",before.Id,$"ancientScenes.{e.Id}.{e.Field}"):Slot(e),e=>e.Value);
+        return Changes(after,before,true).Where(e=>slots.ContainsKey(Slot(e))).Select(e=>{
+            var value=slots[Slot(e)];
+            return e with{Undoing=true,UndoBase=value.StartsWith('{') || value.StartsWith('[')?value:null};
+        }).ToArray();
     }
 }

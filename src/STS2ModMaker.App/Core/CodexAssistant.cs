@@ -8,14 +8,16 @@ namespace Maker.Core;
 sealed record ChatMessage(string Role,string Text,List<Change>? Changes=null,ItemRef? FocusTarget=null,
     string? Snapshot=null,bool Built=false,int Repairs=0,bool Undone=false,bool Failed=false,
     long ElapsedMs=0,string? Effort=null,bool Local=false,string? Details=null,bool CanRetry=false,string ScopeMode="active",ItemRef[]? SelectedItems=null,string? AppliedHash=null,
-    string? ProfileName=null,string? Model=null);
+    string? ProfileName=null,string? Model=null,string? TaskId=null,string? ProfileId=null,bool StrictSelection=false,string? BeforeHash=null,
+    StudioEdit[]? AppliedEdits=null);
 sealed class Chat
 {
     [JsonPropertyName("session_id")] public string? SessionId {get;set;}
     public List<ChatMessage> Messages {get;init;}=[];
 }
 record AssistantProgress(string ProjectId,string TaskId,string Phase,string Activity,bool Running=true,
-    bool Applied=false,string? Error=null,BuildResult? Build=null,string? Deployment=null);
+    bool Applied=false,string? Error=null,BuildResult? Build=null,string? Deployment=null,
+    long Seconds=0,string? Effort=null,bool LocalTools=false,bool Local=false);
 
 sealed class CodexAssistant
 {
@@ -27,38 +29,80 @@ sealed class CodexAssistant
     readonly ICodexClient client;
     readonly CancellationToken closing;
     readonly Func<string,Project?,object?>? desktop;
+    readonly Func<Project,bool,bool,CancellationToken,Task<QuickReplaceResult>>? install;
+    readonly SemaphoreSlim replacements=new(1,1);
     readonly object gate=new();
+    readonly HashSet<string> removing=new(StringComparer.OrdinalIgnoreCase);
     CancellationTokenSource? current;
+    Task? execution;
+    readonly Stopwatch elapsed=new();
     AssistantProgress? progress;
     volatile AiSettings config;
     (AiProfile Profile,CliStatus Status,DateTime Time)? lastCheck;
-    (string File,byte[] Bytes)? memory;
 
-    public CodexAssistant(ProjectStore store,GameDecompiler game,ModBuilder builder,string folder,
-        ICodexClient client,CancellationToken closing,Func<string,Project?,object?>? desktop)
+    public CodexAssistant(ProjectStore store,GameDecompiler game,ModBuilder builder,string folder,AiSettings settings,
+        ICodexClient client,CancellationToken closing,Func<string,Project?,object?>? desktop,
+        Func<Project,bool,bool,CancellationToken,Task<QuickReplaceResult>>? offlineInstall=null)
     {
         this.store=store;this.game=game;this.builder=builder;this.folder=folder;
         this.client=client;this.closing=closing;this.desktop=desktop;
-        config=AiSettings.Load(folder);
-        tasks=new StudioTasks(folder,store,game,client,closing);
+        config=settings;
+        install=desktop==null?offlineInstall:builder.QuickReplace;
+        tasks=new StudioTasks(folder,store,game,Provider,closing,install==null?null:AutoReplace);
         chats=Directory.CreateDirectory(Path.Combine(folder,"codex_chats")).FullName;
         Write(Path.Combine(folder,"codex_schema.json"),CodexContract.Schema());
     }
 
-    public bool AutoDeploy=>desktop!=null&&config.AutoDeploy;
-    static string Digest(byte[] bytes)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+    // Read the disk head *inside* the queue: a slower earlier AI turn must never
+    // overwrite the package produced for a more recent manual save.
+    internal async Task<(QuickReplaceResult Result,string Revision)> QuickReplace(string id,bool closeGame,bool launchGame,
+        CancellationToken token,Project? editor=null,string? revision=null)
+    {
+        if(install==null)throw new InvalidOperationException("自检禁止部署");
+        await replacements.WaitAsync(token);
+        try
+        {
+            if(editor!=null)
+            {
+                if(editor.Id!=id)throw new ArgumentException("替换目标与工程 ID 不一致。");
+                store.Save(editor,revision,game);
+            }
+            var (project,head)=store.ReadLatest(id);
+            var result=await install(project,closeGame,launchGame,token);
+            if(!result.Locked && desktop!=null)
+                Write(Cache("quick-"+id+".json"),Encode(AncientPlay.Capture(project,result.Build)));
+            return (result,head);
+        }
+        finally {replacements.Release();}
+    }
+
+    // Publication and installation are distinct commits. A locked DLL or compiler
+    // error must not discard the recorded edits or their undo snapshot.
+    async Task<(string Note,bool Locked)> AutoReplace(string id,CancellationToken token)
+    {
+        try
+        {
+            var (result,_)=await QuickReplace(id,false,false,token);
+            return result.Locked?("\n⚡ "+result.Message,true):
+                (FormattableString.Invariant($"\n⚡ 已自动编译并替换进游戏（{result.Milliseconds/1000.0:F1} 秒）"),false);
+        }
+        catch(OperationCanceledException) when(token.IsCancellationRequested){return ("\n自动替换已取消。",false);}
+        catch(Exception error){return ("\n自动替换未完成："+Summary(error),false);}
+    }
     string History(string id)=>Path.Combine(chats,Id(id)+".json");
     Chat Read(string id)
     {
         string path=History(id);
         return File.Exists(path)?Decode<Chat>(File.ReadAllText(path)):new();
     }
-    void Save(string id,Chat chat)=>Write(History(id),Encode(chat));
+    void Save(string id,Chat chat){lock(gate)Write(History(id),Encode(chat));}
     string Backup(string id,string taskId)=>Path.Combine(chats,Id(id),Guid.ParseExact(taskId,"N").ToString("N")+".json");
     public bool Busy {get {lock(gate)return progress?.Running==true;}}
     public bool RunningJobs=>Busy||tasks.RunningJobs;
     void EnsureIdle(){if(Busy)throw new InvalidOperationException("请等待当前造物任务完成，或先停止它。");}
-    void Phase(string phase){lock(gate)progress=progress! with{Phase=phase,Activity=""};}
+    AssistantProgress? Progress=>progress?.Running==true?progress with{Seconds=elapsed.ElapsedMilliseconds/1000}:progress;
+    void Phase(string phase)=>Phase(phase,null);
+    void Phase(string phase,string? effort){lock(gate)progress=progress! with{Phase=phase,Activity="",Effort=effort??progress!.Effort};}
     void Activity(string text){lock(gate)progress=progress! with{Activity=text};}
 
     ICodexClient Provider(AiProfile profile)
@@ -83,7 +127,6 @@ sealed class CodexAssistant
                 return c.Status;
         profile.Check(false);
         var settings=config.Runtime(profile);
-        if(profile.Cli)settings.Check();
         var status=await Provider(profile).Status(settings,closing);
         lock(gate)if(profile==config.Current)lastCheck=(profile,status,DateTime.UtcNow);
         return status;
@@ -135,18 +178,10 @@ sealed class CodexAssistant
         {return new(false,timer.ElapsedMilliseconds,"连接失败","无法启动 Codex，请检查路径。");}
     }
 
-    IconJob? Icons(Project p,string request,ItemRef? focus,ItemRef[] selected,bool all,string ticket,AiSettings cfg)
+    internal static IconJob Images(IconPlan plan,ICodexClient provider,CodexSettings settings)
     {
-        var plan=RelicIcons.Plan(p,request,focus,selected,all,cfg.Current);
-        if(plan==null && ticket=="")return null;
-        if(plan==null || ticket!=plan.Ticket)
-            throw new ArgumentException("请核对本轮生图的范围与方案后重新确认，未调用生图服务。");
-        var profile=cfg.Current;
-        profile.Check();
-        var settings=cfg.Runtime(profile);
-        if(profile.Cli)settings.Check();
-        if(Provider(profile) is not IIconGenerator generator)
-            throw new ArgumentException("当前助手不支持图片生成，请更换方案或在任务栏附图。");
+        if(provider is not IIconGenerator generator)
+            throw new ArgumentException("当前方案不支持图片生成，请选择本机 Codex 或配置图像模型。");
         return new(plan,generator,settings);
     }
 
@@ -159,39 +194,30 @@ sealed class CodexAssistant
             return new{destination,ticket=Encode(destination)};
         }
         bool Flag(string key)=>body.TryGetProperty(key,out var f)&&f.GetBoolean();
-        string Ticket()=>body.TryGetProperty("iconTicket",out var key)?key.GetString()!:"";
-        if(route=="iconPlan")
-        {
-            var items=body.GetProperty("selected").Deserialize<ItemRef[]>(Json)!;
-            var focus=body.GetProperty("focus").Deserialize<ItemRef>(Json);
-            var plan=RelicIcons.Plan(store.Load(Id(Get("id"))),Get("text").Trim(),focus,items,Flag("all"),config.Current);
-            return new{plan=plan?.View()};
-        }
-        if(route.StartsWith("tasks/",StringComparison.Ordinal))
+        if(route=="clear" || route.StartsWith("tasks/",StringComparison.Ordinal))
         {
             var snapshot=config;
+            string id=Id(Get("id"));
+            if(route is "clear" or "tasks/clearAll")
+            {
+                var empty=await RemoveHistory(id,null,()=>tasks.Route("clearAll",body,snapshot.Runtime(snapshot.Current),snapshot.Current));
+                return route=="clear"?empty:new{thread=""};
+            }
+            lock(gate)
+                if(removing.Contains(id) && route!="tasks/state")throw new InvalidOperationException("该工程正在清理对话。");
             if(route=="tasks/send" && body.TryGetProperty("vision",out var visual) && visual.ValueKind==JsonValueKind.Object)
             {
                 var active=snapshot.Current;
                 active.Check();
-                var settings=snapshot.Runtime(active) with {Vision=ImageReview.Read(body,active,Provider(active))};
-                return await tasks.Route("send",body,settings,null);
+                var attachment=ImageReview.Read(body,active,Provider(active));
+                var settings=snapshot.Runtime(active) with {InputImages=[attachment.Png]};
+                return await tasks.Route("send",body,settings,active);
             }
             if(route=="tasks/ancient")
             {
-                string id=Id(Get("id"));
                 lock(gate)return Read(id).Messages.LastOrDefault(m=>m.Role=="user" && AncientPlan.IsList(m.Text))?.Text??"";
             }
-            IconJob? icons=null;
-            if(route=="tasks/send" && Get("mode") is "direct" or "review" &&
-               (!body.TryGetProperty("images",out var images) || images.GetArrayLength()==0) &&
-               (Ticket()!="" || RelicIcons.IsEdit(Get("text"))))
-            {
-                var items=body.GetProperty("selected").Deserialize<ItemRef[]>(Json)!;
-                var focus=body.GetProperty("focus").Deserialize<ItemRef>(Json);
-                icons=Icons(store.Load(Id(Get("id"))),Get("text").Trim(),focus,items,false,Ticket(),snapshot);
-            }
-            return await tasks.Route(route[6..],body,snapshot.Runtime(snapshot.Find("local")),icons);
+            return await tasks.Route(route[6..],body,snapshot.Runtime(snapshot.Current),snapshot.Current);
         }
         switch(route)
         {
@@ -234,7 +260,12 @@ sealed class CodexAssistant
                         if(body.TryGetProperty("reasoningEffort",out var tier))item=item with{ReasoningEffort=tier.GetString()!};
                         var flags=AiPreferences.From(config.Runtime(item));
                         if(body.TryGetProperty("preferGpt",out var prefer))flags=flags with{PreferGpt=prefer.GetBoolean()};
-                        next=config.Save(item,flags);
+                        if(body.TryGetProperty("autoDeploy",out var deploy))
+                        {
+                            bool enabled=deploy.GetBoolean();
+                            next=config with{AutoDeploy=enabled,AutoBuild=enabled||config.AutoBuild};
+                        }
+                        else next=config.Save(item,flags);
                     }
                     Persist(next);
                     return next.View();
@@ -252,24 +283,18 @@ sealed class CodexAssistant
                 lock(gate)
                 {
                     var id=Id(Get("id"));
-                    return new{chat=Read(id),progress=progress?.ProjectId==id?progress:null};
+                    return new{chat=Read(id),progress=progress?.ProjectId==id?Progress:null};
                 }
-            case "clear":
-                lock(gate)
-                {
-                    EnsureIdle();
-                    var chat=new Chat();
-                    Save(Get("id"),chat);
-                    progress=null;
-                    return chat;
-                }
+            case "deleteMessage":return await RemoveHistory(Id(Get("id")),body.GetProperty("index").GetInt32());
             case "start":
                 ItemRef? target=body.TryGetProperty("active",out var el)?el.Deserialize<ItemRef>(Json):null;
                 var selected=body.TryGetProperty("selectedItems",out var list)?list.Deserialize<ItemRef[]>(Json)!:[];
                 string mode=body.TryGetProperty("scopeMode",out var scope)?scope.GetString()!:selected.Length>0?"selected":"active";
-                return Start(Id(Get("id")),Get("text").Trim(),target,Flag("allowDelete"),
+                return Start(Id(Get("id")),Get("text").Trim(),target,
                     body.TryGetProperty("retryEffort",out var effort)?effort.GetString():null,mode,selected,
-                    body.TryGetProperty("gptAutonomy",out var gpt)?gpt.GetBoolean():null,Ticket());
+                    body.TryGetProperty("gptAutonomy",out var gpt)?gpt.GetBoolean():null,
+                    Flag("localTools"),Flag("strictSelection"));
+            case "retryFast":return await RetryFast(Id(Get("id")),Get("taskId"));
             case "poll":
                 lock(gate)return Current(Get("taskId"));
             case "stop":
@@ -279,7 +304,7 @@ sealed class CodexAssistant
                     if(job.Running && !job.Applied)current!.Cancel();
                     return job;
                 }
-            case "undo":return Undo(Id(Get("id")),Get("snapshot"),Flag("onlyUnchanged"));
+            case "undo":return Undo(Id(Get("id")),Get("snapshot"));
             case "png":
                 var bytes=Convert.FromBase64String(Get("png"));
                 PckArchive.Texture(bytes);
@@ -288,24 +313,117 @@ sealed class CodexAssistant
         }
     }
 
-    AssistantProgress Current(string taskId)=>progress?.TaskId==taskId?progress:throw new ArgumentException("任务不存在，请重新打开助手");
-    AssistantProgress Start(string id,string request,ItemRef? active,bool allowDelete,string? retryEffort,
-        string mode,ItemRef[] selected,bool? autonomy,string ticket)
+    async Task<Chat> RemoveHistory(string id,int? index,Func<Task>? clearTasks=null)
+    {
+        bool SameProject()=>StringComparer.OrdinalIgnoreCase.Equals(progress?.ProjectId,id);
+        string path=History(id),dir=Path.Combine(chats,id);
+        StudioTasks.CheckHistoryDirectory(dir);
+        lock(gate)
+            if(!removing.Add(id))throw new InvalidOperationException("该工程正在清理对话。");
+        try
+        {
+            Task? running=null;
+            string? stopped=null;
+            lock(gate)
+            {
+                if(index is int n && (n<0 || n>=Read(id).Messages.Count))
+                    throw new ArgumentException("消息不存在，请刷新。");
+                if(SameProject() && progress!.Running)
+                {
+                    stopped=progress.TaskId;
+                    running=execution;
+                    current!.Cancel();
+                }
+            }
+            if(clearTasks!=null)await Task.WhenAll(running??Task.CompletedTask,clearTasks());
+            else if(running!=null)await running;
+            lock(gate)
+            {
+                var chat=new Chat();
+                if(index is int n)
+                {
+                    chat=Read(id);
+                    var message=chat.Messages[n];
+                    if(message.Snapshot is {} key)
+                    {
+                        string snapshot=Backup(id,key);
+                        File.Delete(snapshot);
+                    }
+                    // Deleting a running request should not leave its own cancellation bubble.
+                    if(stopped!=null && n+2==chat.Messages.Count && chat.Messages[^1].TaskId==stopped)
+                        chat.Messages.RemoveAt(n+1);
+                    chat.Messages.RemoveAt(n);
+                    chat.SessionId=null;
+                }
+                else
+                {
+                    if(Directory.Exists(dir))
+                    {
+                        foreach(string file in Directory.EnumerateFiles(dir))
+                            if(Path.GetExtension(file) is ".json" or ".tmp")File.Delete(file);
+                        if(!Directory.EnumerateFileSystemEntries(dir).Any())Directory.Delete(dir);
+                    }
+                }
+                if(chat.Messages.Count==0)
+                {
+                    File.Delete(path);
+                    File.Delete(path+".tmp");
+                }
+                else Save(id,chat);
+                if(SameProject())progress=null;
+                return chat;
+            }
+        }
+        finally {lock(gate)removing.Remove(id);}
+    }
+
+    AssistantProgress Current(string taskId)=>Progress is {} job && job.TaskId==taskId?job:throw new ArgumentException("任务不存在，请重新打开助手");
+    async Task<AssistantProgress> RetryFast(string id,string taskId)
+    {
+        Task? running=null;
+        lock(gate)
+        {
+            if(progress is {Running:true} job)
+            {
+                if(job.ProjectId!=id || job.TaskId!=taskId || job.Applied || job.Local)
+                    throw new InvalidOperationException("任务已写入或当前任务已切换。");
+                running=execution;
+                current!.Cancel();
+            }
+        }
+        // Cancellation must finish before opening the old request. The final commit runs under gate.
+        if(running!=null)await running;
+        lock(gate)
+        {
+            closing.ThrowIfCancellationRequested();
+            EnsureIdle();
+            var messages=Read(id).Messages;
+            if(messages.Count<2 || messages[^1] is not {Failed:true} failure || failure.TaskId!=taskId ||
+               messages[^2] is not {Role:"user"} prior || prior.TaskId!=taskId)
+                throw new InvalidOperationException("任务已完成或已有新请求，不重复执行。");
+            if(failure.ProfileId!=config.Current.Id)throw new InvalidOperationException("接口方案已变更，请取回原文后重新发送。");
+            return Start(id,prior.Text,prior.FocusTarget,"low",prior.ScopeMode,prior.SelectedItems??[],true,false,prior.StrictSelection);
+        }
+    }
+
+    AssistantProgress Start(string id,string request,ItemRef? active,string? retryEffort,
+        string mode,ItemRef[] selected,bool? autonomy,bool localTools,bool strictSelection=false)
     {
         if(request.Length is <1 or >16000)throw new ArgumentException("请描述需求（1–16000 字符）");
         lock(gate)
         {
+            if(removing.Contains(id))throw new InvalidOperationException("该工程正在清理对话。");
             EnsureIdle();
-            var timer=Stopwatch.StartNew();
+            elapsed.Restart();
             var profile=config.Current;
             var settings=config.Runtime(profile);
+            localTools=profile.Cli && (localTools || StudioTasks.ToolRequest(request));
             if(retryEffort!=null)settings=settings with {ReasoningEffort=retryEffort};
             if(autonomy!=null)settings=settings with{GptAutonomy=autonomy.Value};
             if(!CodexSettings.Efforts.Contains(settings.ReasoningEffort))throw new ArgumentException("思考档位无效。");
-            byte[] baseline=store.Snapshot(id);
-            Project p=ProjectStore.FromSnapshot(baseline);
-            if(p.Id!=id)throw new InvalidOperationException("工程 ID 不匹配");
+            var (p,baseline)=store.ReadLatest(id);
             var keys=p.Items.Select(i=>new ItemRef(i.Kind,i.Id)).Concat(p.Powers.Select(v=>new ItemRef("power",v.Id))).ToHashSet();
+            if(mode=="selected")keys.UnionWith(GameDecompiler.VisibleTemplates(p).Select(t=>new ItemRef("template",t.Id)));
             HashSet<ItemRef>? targets=mode switch {
                 "active" when selected.Length==0 => null,
                 "selected" when selected.Length>0 && keys.IsSupersetOf(selected) => selected.ToHashSet(),
@@ -313,42 +431,45 @@ sealed class CodexAssistant
                 _=>throw new ArgumentException("选择范围无效，请重新勾选工程条目。")
             };
             if(targets!=null)active=null;
-            var icons=Icons(p,request,active,mode=="selected"?selected:[],mode=="all",ticket,config);
-            string? trade=icons==null && mode!="selected" && !allowDelete?TradeEvent.TryCreate(p,request):null;
-            if(trade==null && icons==null)
-            {
-                profile.Check();
-                if(profile.Cli)settings.Check();
-            }
             var chat=Read(id);
-            chat.Messages.Add(new("user",request,FocusTarget:active,ScopeMode:mode,SelectedItems:mode=="selected"?selected:null));
+            // A failed attempt is not a new subject for a follow-up like “开始直接修改”.
+            int context=chat.Messages.Count;
+            while(context>=2 && chat.Messages[context-1].Failed && chat.Messages[context-2].Text==request)context-=2;
+            var icons=RelicIcons.Plan(p,request,active,mode=="selected"?selected:[],mode=="all",profile,
+                chat.Messages.Take(context).Where(m=>m.Role=="user").Select(m=>RelicIcons.Context(m.Text,m.SelectedItems)));
+            string? trade=icons==null && mode!="selected"?TradeEvent.TryCreate(p,request):null;
+            localTools=localTools && icons==null && trade==null;
+            if(trade==null)profile.Check();
+            var taskId=Guid.NewGuid().ToString("N");
+            chat.Messages.Add(new("user",request,FocusTarget:active,ScopeMode:mode,SelectedItems:mode=="selected"?selected:null,StrictSelection:strictSelection,TaskId:taskId));
             Save(id,chat);
             var cts=CancellationTokenSource.CreateLinkedTokenSource(closing);
             current=cts;
-            progress=new(id,Guid.NewGuid().ToString("N"),"正在解析需求…","");
-            _=Task.Run(()=>Run(p,baseline,chat,settings,profile,active,mode,targets,request,allowDelete,cts,timer,trade,icons));
+            progress=new(id,taskId,"正在解析需求…","",Effort:settings.ReasoningEffort,LocalTools:localTools,Local:trade!=null);
+            execution=Task.Run(()=>Run(p,baseline,chat,settings,profile,active,mode,targets,request,cts,localTools,trade,icons,strictSelection && mode=="selected"));
             return progress;
         }
     }
 
-    async Task Run(Project p,byte[] baseline,Chat chat,CodexSettings settings,AiProfile profile,ItemRef? active,string mode,HashSet<ItemRef>? targets,string request,
-        bool allowDelete,CancellationTokenSource cts,Stopwatch timer,string? trade,IconJob? icons)
+    async Task Run(Project p,string baseline,Chat chat,CodexSettings settings,AiProfile profile,ItemRef? active,string mode,HashSet<ItemRef>? targets,string request,
+        CancellationTokenSource cts,bool localTools,string? trade,IconPlan? icons,bool strict)
     {
         var token=cts.Token;
         string id=p.Id;
         int fixes=0;
         BuildResult? build=null;
         var repairs=new StringBuilder();
-        string? deployment=null,failure=null;
+        string? failure=null;
         bool committed=false,local=false;
         string effort=settings.ReasoningEffort;
-        ChatMessage Stamp(ChatMessage m)=>m with {ElapsedMs=timer.ElapsedMilliseconds,Effort=local?null:effort,Local=local,ProfileName=local?"本地快模":profile.Name,Model=local?null:settings.Model};
+        ChatMessage Stamp(ChatMessage m)=>m with {ElapsedMs=elapsed.ElapsedMilliseconds,Effort=local?null:effort,Local=local,ProfileName=local?"本地快模":profile.Name,Model=local?null:settings.Model};
         try
         {
             token.ThrowIfCancellationRequested();
             // A complete local event must not read API credentials, including on a compiler error.
             var provider=new Lazy<ICodexClient>(()=>Provider(profile));
             PatchResult result;
+            const bool allowDelete=true;
             var motion=icons!=null?null:SceneDesign.Copy(p,request,mode=="selected"?targets!.ToArray():[])??SceneDesign.Motion(p,request,active,mode=="selected"?targets!.ToArray():[]);
             if(motion!=null)
             {
@@ -359,16 +480,18 @@ sealed class CodexAssistant
             }
             else if(icons!=null)
             {
-                var answer=await icons.Generate(Phase,token);
+                var answer=await Images(icons,provider.Value,settings).Generate(Phase,token);
                 token.ThrowIfCancellationRequested();
                 answer=SceneDesign.Finish(p,answer,request,active,mode=="selected"?targets!.ToArray():[]);
-                result=icons.Plan.Result(p,answer);
+                result=icons.Result(p,answer);
             }
             else
             {
                 bool simple=!settings.GptAutonomy && targets==null && effort=="low" && !CodexPrompt.RequiresJudgment(request);
                 string? text=trade??(simple?QuickCreation.TryCreate(p,request):null);
+                StudioEdit[]? fileEdits=null;
                 local=text!=null;
+                if(local)lock(gate)progress=progress! with{Local=true};
                 if(!local)
                 {
                     // The panel checks login in parallel. Never stall a request behind a second probe.
@@ -377,25 +500,40 @@ sealed class CodexAssistant
                             throw new InvalidOperationException(c.Status.Label);
                     Phase(targets==null?profile.Name+" 正在生成结构化变更…":$"{profile.Name} 正在分析 {targets.Count} 项的条件与联动…");
                     HashSet<string> fields=[];
-                    string prompt=CodexPrompt.Compose(game,p,active,chat,request,allowDelete,targets:targets,scopeMode:mode,http:!profile.Cli,outputKinds:fields);
-                    settings=settings with {OutputSchema=CodexContract.Schema(fields)};
+                    string prompt=CodexPrompt.Compose(game,p,active,chat,request,allowDelete,targets:targets,scopeMode:strict?"strict":mode,http:!profile.Cli,outputKinds:fields);
+                    settings=settings with {OutputSchema=CodexContract.Schema(fields),EditProject=localTools?p:null};
                     var response=await provider.Value.Ask(settings,prompt,Activity,token);
                     chat.SessionId=response.SessionId;
                     text=response.Text;
+                    fileEdits=response.FileEdits;
                 }
                 token.ThrowIfCancellationRequested();
                 Phase("正在校验条目和图像变更…");
-                try {result=CodexContract.Apply(p,text!,game,allowDelete,selected:mode=="selected"?targets:null,request:request);}
+                try {result=CodexContract.Apply(p,text!,game,allowDelete,selected:strict?targets:null,request:request,fileEdits:fileEdits);}
                 catch(InvalidDataException ex) when(!local&&settings.AutoBuild&&settings.AutoFixRounds>0&&(ex.Message.Contains("升级后费用与增量矛盾")||ex.Message.Contains("跳转目标不存在")||ex.Message.Contains("缺少开场剧情")))
                 {
                     fixes++;
                     if(effort=="low")effort="medium";
-                    Phase("正在纠正费用或事件分支…");
-                    string retry=CodexPrompt.Compose(game,p,active,chat,request,allowDelete,targets:targets,scopeMode:mode,http:!profile.Cli)
+                    Phase("正在纠正费用或事件分支…",effort);
+                    string retry=CodexPrompt.Compose(game,p,active,chat,request,allowDelete,targets:targets,scopeMode:strict?"strict":mode,http:!profile.Cli)
                         +"\n上次答复未应用："+ex.Message+"。请重新按原始指令返回整批变更；费用用 cost 和 upgradedCost 明确目标，costUp 留空；事件 next 为从 0 开始的有效页码或 -1。";
                     var response=await provider.Value.Ask(settings with {ReasoningEffort=effort},retry,Activity,token);
-                    result=CodexContract.Apply(p,response.Text,game,allowDelete,selected:mode=="selected"?targets:null,request:request);
+                    result=CodexContract.Apply(p,response.Text,game,allowDelete,selected:strict?targets:null,request:request,fileEdits:response.FileEdits);
                 }
+            }
+            if(result.IconJobs.Length!=0)
+            {
+                var plan=RelicIcons.FromJobs(result.Project,result.IconJobs,strict?targets!.ToArray():[],profile);
+                var answer=await Images(plan,provider.Value,settings).Generate(Phase,token);
+                token.ThrowIfCancellationRequested();
+                var art=plan.Result(result.Project,answer);
+                foreach(var change in art.Changes)
+                {
+                    int index=result.Changes.FindIndex(c=>c.Kind==change.Kind && c.Id==change.Id);
+                    if(index<0)result.Changes.Add(change);
+                    else result.Changes[index]=result.Changes[index] with{Summary=result.Changes[index].Summary+" · "+change.Summary};
+                }
+                result=result with{Project=art.Project,Reply=result.Reply+" "+art.Reply,Focus=result.Focus??art.Focus};
             }
             var candidate=result.Project;
             if(result.Changes.Count==0)
@@ -409,10 +547,12 @@ sealed class CodexAssistant
             while(true)
             {
                 token.ThrowIfCancellationRequested();
-                Phase(fixes==0?"正在编译验证 DLL 与 PCK…":$"正在重新编译（第 {fixes} 轮）…");
+                var generated=new ModCodeGenerator(game,candidate).Generate(false);
+                if(!ModBuilder.NeedsCompile(game,p,generated))break;
+                Phase(fixes==0?"正在隔离编译 DLL · 不打包素材":$"正在重新编译（第 {fixes} 轮）…");
                 try
                 {
-                    build=await builder.Build(candidate,desktop==null,token);
+                    build=await builder.Build(candidate,true,token,compileOnly:true,generated:generated);
                     if(repairs.Length>0)build=build with {Log=repairs.ToString()+build.Log};
                     break;
                 }
@@ -425,13 +565,13 @@ sealed class CodexAssistant
                     fixes++;
                     repairs.AppendLine($"第 {fixes} 轮修复前的诊断：").AppendLine(diagnostics);
                     if(effort=="low")effort="medium";
-                    Phase($"按本机签名修复（第 {fixes} 轮 · {effort}）…");
+                    Phase($"按本机签名修复（第 {fixes} 轮 · {effort}）…",effort);
                     HashSet<string> correctionKinds=[];
                     string repair=CodexPrompt.Compose(game,candidate,null,chat,targets==null?request:"只修复定位到的条目，保留已实现的玩法。",false,failed,diagnostics,http:!profile.Cli,outputKinds:correctionKinds);
-                    var correction=await provider.Value.Ask(settings with {ReasoningEffort=effort,OutputSchema=CodexContract.Schema(correctionKinds)},repair,Activity,token);
+                    var correction=await provider.Value.Ask(settings with {ReasoningEffort=effort,OutputSchema=CodexContract.Schema(correctionKinds),EditProject=localTools || profile.Cli && fixes>=2?candidate:null},repair,Activity,token);
                     chat.SessionId=correction.SessionId;
                     token.ThrowIfCancellationRequested();
-                    var patch=CodexContract.Apply(candidate,correction.Text,game,false,failed);
+                    var patch=CodexContract.Apply(candidate,correction.Text,game,false,failed,fileEdits:correction.FileEdits);
                     if(patch.Changes.Count==0)throw new InvalidOperationException("未返回有效修复。\n"+diagnostics);
                     foreach(var fixedItem in patch.Changes)
                     {
@@ -443,27 +583,30 @@ sealed class CodexAssistant
                 }
             }
             result=result with{Reply=MechanicNote.Report(p,candidate,request,result.Reply,build!=null)};
+            var key=progress!.TaskId;
+            var file=Backup(id,key);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            async Task Verify(Project merged)
+            {
+                var generated=new ModCodeGenerator(game,merged).Generate(false);
+                if(ModBuilder.NeedsCompile(game,candidate,generated))
+                    build=await builder.Build(merged,true,token,compileOnly:true,generated:generated);
+            }
+            var saved=await store.PublishRebased(p,baseline,candidate,StudioPatch.Diff(p,candidate),file,token,
+                settings.AutoBuild?Verify:null);
+            committed=true;
+            if(install!=null && StudioTasks.WantsReplacement(request,settings.AutoDeploy))
+            {
+                Phase("正在编译并替换进游戏");
+                var (note,_)=await AutoReplace(id,token);
+                result=result with{Reply=result.Reply+note};
+            }
             lock(gate)
             {
-                token.ThrowIfCancellationRequested();
-                var key=progress!.TaskId;
-                var file=Backup(id,key);
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                File.WriteAllBytes(file,baseline);
-                memory=(file,baseline);
-                byte[] bytes=Encoding.UTF8.GetBytes(Encode(candidate));
-                store.Commit(id,baseline,bytes);
-                committed=true;
                 progress=progress with{Applied=true,Build=build,Phase="变更已保存",Activity=""};
-                chat.Messages.Add(Stamp(new("assistant",result.Reply,result.Changes,result.Focus,key,build!=null,fixes,AppliedHash:Digest(bytes))));
+                chat.Messages.Add(Stamp(new("assistant",result.Reply,result.Changes,result.Focus,key,build!=null,fixes,
+                    AppliedHash:saved.After,BeforeHash:saved.Before,AppliedEdits:StudioTasks.Summaries(saved.Changes))));
                 Save(id,chat);
-            }
-            if(settings.AutoDeploy && build!=null && desktop!=null && !closing.IsCancellationRequested)
-            {
-                Phase("正在部署到游戏…");
-                var review=await builder.Review(candidate);
-                deployment=review.Conflicts.Length!=0 || review.Pause.Length!=0 || review.Resume!=""?
-                    "未自动部署，请在「部署」中确认模组清单切换。":await builder.Deploy(candidate,review.Stamp);
             }
         }
         catch(Exception ex)
@@ -476,7 +619,7 @@ sealed class CodexAssistant
             {
                 chat.Messages.Add(Stamp(new("assistant",failure,Repairs:fixes,Failed:true,
                     Details:token.IsCancellationRequested?null:details[..Math.Min(details.Length,24000)],
-                    CanRetry:!committed&&!token.IsCancellationRequested&&!login)));
+                    CanRetry:!committed&&!token.IsCancellationRequested&&!login,TaskId:committed?null:progress!.TaskId,ProfileId:profile.Id)));
                 Save(id,chat);
             }
         }
@@ -484,9 +627,11 @@ sealed class CodexAssistant
         {
             lock(gate)
             {
-                progress=progress! with {Running=false,Applied=committed,Build=build,Error=failure,Deployment=deployment,Activity="",
+                elapsed.Stop();
+                progress=progress! with {Running=false,Applied=committed,Build=build,Error=failure,Activity="",Seconds=elapsed.ElapsedMilliseconds/1000,
                     Phase=failure!=null?"任务未完成":!committed?"答复完成":build==null?"已写入，请手动构建":"完成！可换图或部署"};
                 current=null;
+                execution=null;
                 cts.Dispose();
             }
         }
@@ -495,6 +640,7 @@ sealed class CodexAssistant
     static string Summary(Exception e)
     {
         string message=e.Message;
+        if(message.StartsWith("Codex 工具错误：",StringComparison.Ordinal))return message;
         if(message.Contains("codex login",StringComparison.OrdinalIgnoreCase))return CodexCli.LoginHint;
         if(message.Contains("CS0115:"))return "能力或模型的触发方法与本机游戏版本不匹配（CS0115）。";
         if(message.Contains("CS0117:")||message.Contains("CS1061:"))return "生成的代码引用了游戏中不存在的成员。";
@@ -506,24 +652,23 @@ sealed class CodexAssistant
         return "生成未完成，请展开技术诊断了解原因。";
     }
 
-    Chat Undo(string id,string snapshot,bool onlyUnchanged)
+    Chat Undo(string id,string snapshot)
     {
         lock(gate)
         {
+            if(removing.Contains(id))throw new InvalidOperationException("该工程正在清理对话。");
             EnsureIdle();
             var chat=Read(id);
             int pos=chat.Messages.FindIndex(m=>m.Snapshot==snapshot&&!m.Undone&&m.Role=="assistant");
             if(pos<0)throw new InvalidOperationException("撤销记录不存在或已失效");
             string file=Backup(id,snapshot);
-            byte[] bytes=memory is {} m && m.File==file?m.Bytes:File.ReadAllBytes(file);
-            var latest=store.Snapshot(id);
-            if(onlyUnchanged && Digest(latest)!=chat.Messages[pos].AppliedHash)
-                throw new InvalidOperationException("该轮之后工程已改变，请确认后还原。");
-            store.Commit(id,latest,bytes);
-            for(int j=pos;j<chat.Messages.Count;j++)
-                if(chat.Messages[j].Snapshot!=null)chat.Messages[j]=chat.Messages[j] with{Undone=true};
+            var message=chat.Messages[pos];
+            if(message.BeforeHash==null || message.AppliedHash==null ||
+               !store.TryRestore(id,message.AppliedHash,file,message.BeforeHash,closing))
+                store.UndoLegacy(id,file,message,closing);
+            chat.Messages[pos]=message with{Undone=true};
             chat.SessionId=null;
-            chat.Messages.Add(new("assistant","已恢复到该轮之前的工程快照。导出物和已部署文件不随撤销改变，请重新构建。"));
+            chat.Messages.Add(new("assistant","已撤销该轮变更。导出物和已部署文件不随撤销改变，请重新构建。"));
             Save(id,chat);
             progress=null;
             return chat;

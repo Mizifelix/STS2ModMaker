@@ -10,16 +10,17 @@ static class CliTimeoutTests
             if(!ok)throw new InvalidDataException("CLI timeout: "+name);
         }
         var settings=AiSettings.Read("""
-            {"activeProfileId":"local","profiles":[
-              {"id":"local","name":"CLI","protocol":"codex-cli","timeoutSeconds":120},
-              {"id":"api","protocol":"openai-chat","timeoutSeconds":120},
+            {"formatVersion":1,"activeProfileId":"local","profiles":[
+              {"id":"local","name":"CLI","protocol":"codex-cli","timeoutSeconds":300,"reasoningEffort":"xhigh"},
+              {"id":"api","protocol":"openai-chat","timeoutSeconds":300},
               {"id":"other","protocol":"codex-cli","timeoutSeconds":90}]}
             """);
-        Check(settings.Runtime(settings.Current).TimeoutSeconds==300 && settings.Find("api").TimeoutSeconds==120 &&
+        Check(settings.FormatVersion==2 && settings.Current.ReasoningEffort=="xhigh" &&
+              settings.Runtime(settings.Current).TimeoutSeconds==120 && settings.Find("api").TimeoutSeconds==300 &&
               settings.Find("other").TimeoutSeconds==90,"only migrate legacy CLI defaults");
-        var chosen=settings with{Profiles=[settings.Current with{TimeoutSeconds=120}]};
-        Check(AiSettings.Read(Workspace.Encode(chosen)).Current.TimeoutSeconds==120,"keep explicit 120");
-        Check(AiProfile.Default(new CodexSettings()).TimeoutSeconds==300,"new profile");
+        var chosen=settings with{Profiles=[settings.Current with{TimeoutSeconds=300}]};
+        Check(AiSettings.Read(Workspace.Encode(chosen)).Current.TimeoutSeconds==300,"keep explicit 300 in current versions");
+        Check(AiProfile.Default(new CodexSettings()).TimeoutSeconds==120,"new profile");
 
         static TimeSpan At(int seconds)=>TimeSpan.FromSeconds(seconds);
         var timer=new CliDeadline(10);

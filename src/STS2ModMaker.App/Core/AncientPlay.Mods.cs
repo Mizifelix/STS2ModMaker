@@ -18,13 +18,14 @@ static partial class AncientPlay
     }
 
     // Never load or invoke a mod to check it. These are the two generated Harmony patch classes.
-    internal static bool ReplacesAncients(string dll,string id)
+    internal static bool ReplacesAncients(string dll,string id)=>WorkshopModule(dll,id).Replaces;
+    static (bool Generated,bool Replaces) WorkshopModule(string dll,string id)
     {
         using var file=File.OpenRead(dll);
         using var pe=new PEReader(file);
-        if(!pe.HasMetadata)return false;
+        if(!pe.HasMetadata)return default;
         var md=pe.GetMetadataReader();
-        if(!md.IsAssembly || !md.GetString(md.GetAssemblyDefinition().Name).Equals(id,StringComparison.OrdinalIgnoreCase))return false;
+        if(!md.IsAssembly || !md.GetString(md.GetAssemblyDefinition().Name).Equals(id,StringComparison.OrdinalIgnoreCase))return default;
         bool entry=false,patch=false;
         foreach(var h in md.TypeDefinitions)
         {
@@ -36,13 +37,13 @@ static partial class AncientPlay
                 case "WorkshopAncientRewards":case "WorkshopAncientVisuals":patch=true;break;
             }
         }
-        return entry && patch;
+        return (entry,entry && patch);
     }
 
     // Read-only, including when mods does not yet exist. Only canonical paths can be switched.
     internal static ModCheck InspectMods(string mods,string projectId)=>Scan(mods,projectId,false,true);
 
-    static ModCheck Scan(string mods,string projectId,bool installing,bool replaces)
+    static ModCheck Scan(string mods,string projectId,bool installing,bool replaces,bool quick=false)
     {
         List<string> copies=[];
         bool owner=false,special=false;
@@ -107,8 +108,17 @@ static partial class AncientPlay
                 continue;
             }
 
+            // A quick replacement backs up the paused manifest instead of reactivating
+            // the old DLL. It can therefore repair an incomplete or already resumed install.
+            if(quick && off)
+            {
+                if(!cmp.Equals(projectId,id))problems.Add("暂停的包与当前工程不匹配："+rel);
+                else paused=rel;
+                continue;
+            }
             var resource=new FileInfo(pack);
-            var version=Encode(new{logical,json=Convert.ToHexString(SHA256.HashData(bytes)),
+            // A quick install never reuses an approval stamp. Do not hash unrelated DLLs.
+            var version=quick?"":Encode(new{logical,json=Convert.ToHexString(SHA256.HashData(bytes)),
                 code=File.Exists(dll)?Hash(dll):"",size=resource.Exists?resource.Length:-1,time=resource.LastWriteTimeUtc.Ticks});
             if(target)
             {
@@ -172,7 +182,7 @@ static partial class AncientPlay
             foreach(var name in check.Copies)
             {
                 var path=Path.Combine(mods,name);
-                string backup=path+"."+Guid.NewGuid().ToString("N")+".off";
+                string backup=Path.Combine(Directory.CreateDirectory(Cache("deploy-backups",projectId+"-"+Guid.NewGuid().ToString("N"))).FullName,Path.GetFileName(path)+".off");
                 File.Move(path,backup);
                 moved.Push((path,backup));
             }
@@ -184,7 +194,7 @@ static partial class AncientPlay
             foreach(var pair in moved)File.Move(pair.To,pair.From);
             throw;
         }
-        return moved.Select(m=>Path.GetRelativePath(mods,m.To)).ToArray();
+        return moved.Select(m=>m.To).ToArray();
     }
 
     internal static string[] ParkDesktop(string projectId,string stamp)
@@ -223,7 +233,9 @@ static partial class AncientPlay
             foreach(var rel in review.Pause)
             {
                 string file=Path.Combine(mods,rel);
-                Move(file,file+"."+Guid.NewGuid().ToString("N")+".off");
+                string backup=Path.Combine(run,"disabled",rel+".off");
+                Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
+                Move(file,backup);
             }
             if(review.Resume!="")
             {
@@ -232,8 +244,6 @@ static partial class AncientPlay
             }
             await ReplaceAndVerify(build,dest,run,()=>{
                 verify();
-                foreach(var f in build.Files)
-                    if(Hash(Path.Combine(dest,f.Name))!=f.Sha256)throw new IOException("部署校验失败："+f.Name);
                 var after=ReviewInstall(mods,id,replaces);
                 if(after.Conflicts.Length!=0 || after.Pause.Length!=0 || after.Resume!="")
                     throw new IOException("部署后仍发现冲突，请重新检查。");
@@ -245,7 +255,7 @@ static partial class AncientPlay
             foreach(var (from,to) in changes)File.Move(to,from);
             throw;
         }
-        return "已核验并部署："+dest+(review.Pause.Length==0?"":"；已停用清单（去掉 .随机编号.off 可恢复，勿同时启用同 ID）："+
+        return "已核验并部署："+dest+(review.Pause.Length==0?"":"；已备份并停用清单（勿同时启用同 ID）："+
             string.Join("、",changes.Where(c=>c.To.EndsWith(".off")).Select(c=>c.To)));
     }
 
@@ -278,9 +288,13 @@ static partial class AncientPlay
         if(check.Paused=="")throw new InvalidOperationException("本工程没有已暂停的原包。");
         string saved=Path.Combine(mods,check.Paused);
         string active=Path.Combine(mods,Bundle,Bundle+".json");
-        string backup=active+"."+Guid.NewGuid().ToString("N")+".off";
+        string backup=Cache("deploy-backups",Bundle+"-"+Guid.NewGuid().ToString("N"),Bundle+".json.off");
         bool swap=File.Exists(active);
-        if(swap)File.Move(active,backup);
+        if(swap)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
+            File.Move(active,backup);
+        }
         try{File.Move(saved,saved[..^PausedSuffix.Length]);}
         catch
         {

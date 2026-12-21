@@ -37,10 +37,41 @@ sealed partial class GameDecompiler
 寄生藤蔓：你获得的所有格挡变为一半层数的柔韧，你收到的所有攻击伤害降低20%但段数+1（例：20x1伤变为8x2）
 """;
 
-    // Resolve the original preset from the permanent item ID, never the current display name.
-    static readonly Lazy<Dictionary<string,string>> PresetNames=new(()=>Templates("Catalog")
-        .Items.Where(i=>i.Kind=="relic").ToDictionary(i=>i.Id,i=>i.Zh));
-    internal static string PresetName(string id)=>PresetNames.Value.GetValueOrDefault(id,"");
+    // The name is only a chapter-local fallback for matching a template to an imported design.
+    // Never use it as a script, save or effect identifier.
+    internal sealed record AncientTemplate(int Act,string Id,string Zh,string Desc)
+    {
+        internal bool Matches(Item i)=>i.Kind=="relic" && i.Id.StartsWith($"Ancient{Act}_",StringComparison.Ordinal) &&
+            (i.Id==Id || i.Zh.Trim()==Zh);
+    }
+    static IEnumerable<AncientTemplate> ReadDesign()
+    {
+        int act=0;
+        foreach(var row in Design.Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries))
+        {
+            if(row.EndsWith("层：",StringComparison.Ordinal)){act++;continue;}
+            int colon=row.IndexOf('：');
+            var zh=row[..colon];
+            yield return new(act,AncientPlan.TemplateId(act,zh),zh,row[(colon+1)..]);
+        }
+    }
+    internal static readonly AncientTemplate[] Presets=ReadDesign().ToArray();
+    internal static string PresetName(string id)=>Presets.FirstOrDefault(t=>t.Id==id)?.Zh??"";
+    internal static IEnumerable<AncientTemplate> VisibleTemplates(Project p)=>Presets.Where(t=>
+        !p.HiddenAncientTemplates.Contains(t.Id) && !p.Items.Any(t.Matches));
+
+    // Remember a substitution after a rename or removal, not just for the lifetime of the card.
+    internal static void RememberReplacements(Project before,Project after)
+    {
+        foreach(var t in Presets)
+        {
+            if(after.HiddenAncientTemplates.Contains(t.Id))continue;
+            var old=before.Items.FirstOrDefault(t.Matches);
+            var next=after.Items.FirstOrDefault(t.Matches);
+            if(old!=null && next==null || next!=null && next.Id!=t.Id && next.Id!=old?.Id)
+                after.HiddenAncientTemplates.Add(t.Id);
+        }
+    }
 
     internal static Project Templates(string projectId)
     {
@@ -59,15 +90,21 @@ sealed partial class GameDecompiler
     public object AncientCatalog(Project p)
     {
         var samples=Templates(p.Id);
-        var designs=samples.Items.Where(i=>i.Kind=="relic").ToList();
-        designs.AddRange(p.Items.Where(r=>r.Kind=="relic" && Regex.IsMatch(r.Id,@"^Ancient[123]_") && designs.All(d=>d.Id!=r.Id)));
+        var visible=VisibleTemplates(p).ToDictionary(t=>t.Id);
+        var installed=p.Items.Where(r=>r.Kind=="relic" && Regex.IsMatch(r.Id,@"^Ancient[123]_")).ToDictionary(r=>r.Id);
+        var designs=samples.Items.Where(i=>i.Kind=="relic" && (visible.ContainsKey(i.Id)||installed.ContainsKey(i.Id))).ToList();
+        designs.AddRange(installed.Values.Where(r=>designs.All(d=>d.Id!=r.Id)));
         var acts=Enumerable.Range(1,3).Select(act=>new {
             act,
-            options=designs.Where(d=>d.Id.StartsWith($"Ancient{act}_",StringComparison.Ordinal)).Select(d=>{
-                var saved=p.Items.FirstOrDefault(r=>r.Kind=="relic" && r.Id==d.Id);
+            hidden=p.HiddenAncientTemplates.Where(id=>id.StartsWith($"Ancient{act}_",StringComparison.Ordinal)),
+            options=designs.Where(d=>d.Id.StartsWith($"Ancient{act}_",StringComparison.Ordinal))
+                .OrderByDescending(d=>installed.ContainsKey(d.Id)).Select(d=>{
+                var saved=installed.GetValueOrDefault(d.Id);
                 var item=saved??d;
                 var source=saved==null?samples:p;
-                return new {item.Id,item.Zh,item.Desc,preset=PresetName(item.Id),ready=!AncientPlan.Pending(item),installed=saved!=null,
+                var preset=PresetName(item.Id);
+                string presetId=preset!=""?item.Id:Presets.FirstOrDefault(t=>t.Matches(item))?.Id??"";
+                return new {item.Id,item.Zh,item.Desc,preset,presetId,ready=!AncientPlan.Pending(item),installed=saved!=null,
                     cards=source.Items.Where(c=>c.Kind=="card" && c.Id.StartsWith(item.Id+"_",StringComparison.Ordinal))
                         .Select(c=>new{c.Id,c.Zh,c.Desc,c.Cost})};
             })
@@ -100,6 +137,8 @@ sealed partial class GameDecompiler
             .Select(t=>new {id=t.model.Name,t.model.Zh,
                 options=Regex.Matches(t.src,@"(?:RelicOption|ModelDb\.Relic)<(\w+)>").Select(m=>m.Groups[1].Value)
                     .Distinct().Where(relics.ContainsKey).Select(n=>Reward(relics[n])).ToArray()});
-        return new {acts,text=Design,originals};
+        var text=string.Join("\n",visible.Values.GroupBy(t=>t.Act).Select(g=>
+            $"{"一二三"[g.Key-1]}层：\n"+string.Join("\n",g.Select(t=>t.Zh+"："+t.Desc))));
+        return new {acts,text,originals};
     }
 }

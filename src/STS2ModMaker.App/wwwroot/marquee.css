@@ -1,0 +1,37 @@
+/* The toolbar replaces secondary header controls, so the content under a drag never moves. */
+#multiActions:not([hidden]){display:flex;align-items:center;gap:6px;border-radius:10px;margin-right:var(--edge);
+ padding:4px 7px;background:linear-gradient(110deg,#192e3b,#182234);border:1px solid #395569}
+#multiActions b{color:#99f0d4;font-size:13px;white-space:nowrap;padding:0 6px}
+#multiDelete{color:#ffb4aa;border-color:#784a4b;background:#462d36}
+#multiDelete:hover{color:#fff1ed;background:#813d3c}
+#multiCodex{color:#ffe5aa;background:#393022;border-color:#756044}
+#multiCodex:hover{color:white;background:#755430}
+header:has(#multiActions:not([hidden])) #top>:is(.sep,[data-act=new],[data-act=refresh],[data-act=game],[data-act=dist],[data-act=quickReplace]){display:none}
+@media(max-width:1320px){
+ header:has(#multiActions:not([hidden])) #top>:is(#developerToggle,[data-act=build]){display:none}
+ #multiActions{margin-right:10px;gap:2px}
+ #multiActions button{padding-inline:7px}
+}
+#toast #undoDelete{pointer-events:auto;cursor:pointer;padding:0;border:none;color:#ffdb95;background:transparent;font-size:inherit;text-decoration:underline;text-underline-offset:3px}
+#toast #undoDelete:hover{color:#fff}
+#selectionBox{position:fixed;pointer-events:none;z-index:21;border:1px solid #ffda90;border-radius:4px;
+ background:#efb45529;box-shadow:0 0 9px #ffdb955b,inset 0 0 11px #ffdb9536}
+.marqueeActive,.marqueeActive *{user-select:none;cursor:crosshair!important}
+#main [data-index] img{-webkit-user-drag:none}
+#main [data-index]:has(>.pickBox :checked){outline:2px solid #8ae9d1;outline-offset:-2px}
+#main .quickDelete{flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;border-radius:7px;
+ color:#e59f98;border:1px solid transparent;background:#301e29a6;opacity:.8}
+#main .quickDelete svg{width:15px;height:15px}
+#main .quickDelete:hover,#main .quickDelete:focus-visible{color:#ffe1d9;background:#66363b;opacity:1;border-color:#d37872}
+#main :is(.selectTab,.selectExtra){padding-right:3px}
+.wbShots .wbRow{display:flex;align-items:center;gap:5px;flex:0 0 clamp(240px,26cqw,330px);min-width:0;
+ border-radius:10px;padding:0 7px;background:#152334}
+.wbShots .wbRow .wbShot{flex:1;border:0;padding:8px 3px}
+.wbRow>.pickBox{align-self:stretch;padding:0 3px}
+#main .wgCard>.pickBox,#hallGrid [data-index]>.pickBox{position:absolute;z-index:1;
+ padding:6px;border-radius:8px;background:#0f1a2deb;box-shadow:0 2px 6px #070f1c66}
+#main .wgCard>.pickBox{top:9px;right:9px}
+#main .wgCard>.quickDelete{position:absolute;z-index:1;top:43px;right:9px;width:28px;height:28px}
+#hallGrid [data-index]>.pickBox{top:6px;left:6px}
+#hallGrid [data-index] .ah-top{padding-left:12px}
+#main .wgCard:has(:checked) button.wgTile{border-color:#8ae9d1;box-shadow:inset 0 0 0 2px #8ae9d1}

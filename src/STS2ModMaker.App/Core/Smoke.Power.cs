@@ -14,10 +14,10 @@ static partial class Smoke
         var p=Defaults.Sample();
         string Prompt(string text,ItemRef? focus=null)=>CodexPrompt.Compose(game,p,focus,new Chat(),text,false);
         string compact=Prompt("新增一张攻击牌"),match=Prompt("附加倒数计时"),scene=Prompt("编辑怪物场景");
-        Test(compact.Length<5200 && !compact.Contains("Scenes:") && !compact.Contains("CountdownPower") &&
+        Test(p.Items.All(i=>compact.Contains("\"id\":\""+i.Id+"\"")) && !compact.Contains("Scenes:") && !compact.Contains("CountdownPower") &&
             compact.Contains("StrengthPower") && match.Contains("CountdownPower") && scene.Contains(game.Scenes[0]) &&
             Prompt("加强它",new("monster","Mistling")).Contains("Scenes:") &&
-            Prompt(SnowRequest).Contains("BeforeSideTurnEnd") && !compact.Contains("iVBOR"),"极速精简上下文、动态 Power、场景按需注入；常规请求 "+compact.Length+" 字符");
+            Prompt(SnowRequest).Contains("BeforeSideTurnEnd") && !compact.Contains("iVBOR"),"全工程上下文、动态 Power、场景按需注入；常规请求 "+compact.Length+" 字符");
         Test(CodexContract.Apply(p,"""{"reply":"ok","upsertCards":[{"id":"Beacon","cost":4.0}]}""",game,false).Project.Items[0].Cost==4,
             "整数型 4.0 无损接受");
         try{CodexContract.Parse("""{"reply":"x","upsertCards":[{"id":"Beacon","cost":4.5}]}""");throw new Exception("分数被错误截断");}

@@ -52,20 +52,20 @@ window.workbench=(()=>{
   for(const i of after.items){
    const prev=byId.get(i.id);byId.delete(i.id);
    if(!prev){edits.push({id:i.id,summary:'新增 '+labels[i.kind]});continue}
-   const fields=Object.keys(i).filter(k=>prev[k]!==i[k]&&JSON.stringify(prev[k])!==JSON.stringify(i[k]));
+   const fields=Object.keys(i).filter(k=>!sameData(prev[k],i[k]));
    if(!fields.length)continue;
    const summary=fields.map(k=>(names[k]||k)+(typeof i[k]==='number'?' '+prev[k]+' → '+i[k]:'')).join(' · ');
    edits.push({id:i.id,summary})
   }
   latest={id:after.id,edits,summary:(reason||(undo?'助手已撤销':'助手已写入'))+' · 更新 '+edits.length+' 项'+(byId.size?' · 移除 '+byId.size+' 项':'')}
  }
- function deployed(message,submitted){receipt={id:submitted.id,message,snapshot:JSON.stringify(submitted)}}
+ function deployed(message,submitted){receipt={id:submitted.id,message,snapshot:captureData(submitted)}}
  async function verify(){
   if(busy||taskDesk.committing)return say('正在写入，请稍后检查。');
-  const project=p,snapshot=JSON.stringify(p);
+  const project=p,snapshot=captureData(p);
   try{
    const msg=await api('ancientCheck',{project});
-   if(p!==project||snapshot!==JSON.stringify(p))return say('检查期间设计发生变化，请重试');
+   if(p!==project||!sameData(snapshot,p))return say('检查期间设计发生变化，请重试');
    deployed(msg,p);live.checked(msg);
    $('#status').textContent=msg;
    if($('#wbReceipt'))$('#wbReceipt').textContent=msg;
@@ -75,7 +75,7 @@ window.workbench=(()=>{
  function canvas(){
   const scenes=p.ancientScenes;
   const note=latest?.id===p.id?latest:null;
-  const stamp=receipt?.id===p.id&&receipt.snapshot===JSON.stringify(p)?receipt.message:'';
+  const stamp=receipt?.id===p.id&&sameData(receipt.snapshot,p)?receipt.message:'';
   if(!scenes.length&&!p.items.length&&!stamp&&!note)return '';
   const byId=new Map(p.items.map(i=>[i.id,i]));
   const updated=new Map(note?.edits.map(e=>[e.id,e.summary]));
@@ -84,10 +84,12 @@ window.workbench=(()=>{
   for(const id of ordered){
    const i=byId.get(id);if(!i)continue;
    const detail=[updated.get(id),i.desc].filter(Boolean).join(' · ')||labels[i.kind];
-   tiles.push(`<button class="wbShot" data-wb-id="${H(id)}" title="${H(detail)}"><span class="wbLayers">${i.png?'<img alt="" class="wbIcon" src="data:image/png;base64,'+H(i.png)+'">':icon(i.kind)}</span><span><b>${H(i.zh||i.id)}</b><small>${H(detail)}</small></span></button>`);
-   if(tiles.length>=15)break
+   const n=p.items.indexOf(i);
+   tiles.push(`<div class="wbRow" data-index="${n}">${pickBox(i,n)}
+    <button class="wbShot" data-wb-id="${H(id)}" title="${H(detail)}"><span class="wbLayers">${i.png?'<img alt="" class="wbIcon" src="data:image/png;base64,'+H(i.png)+'">':icon(i.kind)}</span><span><b>${H(i.zh||i.id)}</b><small>${H(detail)}</small></span></button>
+    ${deleteButton(i,n)}</div>`);
   }
-  return `<section id="wbCanvas" aria-label="工程实况"><div class="wbTitle"><h2>当前画面</h2><span>${dirty?'● 尚未保存':note?H(note.summary):'工程已保存'}</span><button id="wbVerify" class="thin">检查先古生效</button></div>
+  return `<section id="wbCanvas" aria-label="工程实况"><div class="wbTitle"><h2>当前画面</h2><span id="wbSaveState">${dirty?'● 尚未保存':note?H(note.summary):'工程已保存'}</span><button id="wbVerify" class="thin">检查先古生效</button></div>
     <div class="wbShots">${tiles.join('')}</div><div id="wbReceipt">${stamp?'上次结果：'+H(stamp):''}</div></section>`
  }
  function home(){

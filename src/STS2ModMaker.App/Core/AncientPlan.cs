@@ -11,6 +11,8 @@ static class AncientPlan
     static readonly Regex Header=new(@"^(?:第)?([123一二三])(?:层|章|幕)(?:的?先古(?:事件|奖励)?)?\s*[：:]?$");
     static readonly Regex Row=new(@"^([^:：\r\n]{1,40})[：:]\s*(.+)$");
     static int Number(string digit)=>digit switch {"1" or "一"=>1,"2" or "二"=>2,_=>3};
+    internal static string TemplateId(int act,string zh)=>
+        $"Ancient{act}_"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(zh)))[..12];
     public static bool IsList(string request)=>request.Split('\n').Any(s=>Header.IsMatch(s.Trim())) && request.IndexOfAny([':','：'])>=0;
 
     public static bool Pending(Item i)=>i.Kind=="relic" && i.Id.StartsWith("Ancient",StringComparison.Ordinal) &&
@@ -32,11 +34,41 @@ static class AncientPlan
         return true;
     }
 
+    // Resolve a single, explicit request to drop an old built-in. Never delete the similarly
+    // named installed reward. Leave open-ended mechanism changes and mixed requests to the model.
+    static StudioAnswer? Dismiss(Project p,StudioTurn turn)
+    {
+        string text=Regex.Replace(turn.Text,@"[\s「」“”《》]","").TrimEnd('。','！','!');
+        if(text.Length>160 || !turn.AllowDelete)return null;
+        if(turn.Selected.Length!=0)
+        {
+            if(turn.Selected.Any(k=>k.Kind!="template") ||
+               !Regex.IsMatch(text,@"^(?:请|帮我|把|给我)*(?:删除|删掉|隐藏|移除)(?:这些|选中|勾选|所选|的|全部|内置|模板|先古|奖励|遗物)*$"))return null;
+            return new("已移除所选内置模板，工程遗物不变。",
+                turn.Selected.Select(t=>new StudioEdit("template",t.Id,"$delete","null")).ToArray());
+        }
+        var named=GameDecompiler.Presets.Where(t=>text.Contains(t.Zh)).ToArray();
+        if(named.Length!=1)return null;
+        var template=named[0];
+        string name=Regex.Escape(template.Zh);
+        string chapter=$"第?[{template.Act}{"一二三"[template.Act-1]}](?:层|章|幕)";
+        string target=chapter+@"(?:的|先古|奖励|原来|原本|中|里)*(?:带[\p{L}\d]{1,15}效果的?)?(?:旧版?|内置(?:模板)?)的?"+name;
+        bool remove=Regex.IsMatch(text,@"^(?:请|帮我|给我|把)*(?:删除|删掉|隐藏|移除)"+target+"$");
+        bool replace=Regex.IsMatch(text,@"^(?:请|帮我|给我)*用新版?"+name+"替换"+target+
+            "(?:[，,](?:最终)?只保留一[件个]"+name+")?$");
+        var installed=p.Items.Where(template.Matches).ToArray();
+        if(!remove && !replace || replace && installed.Length!=1 || installed.Any(i=>i.Id==template.Id))return null;
+        string reply=installed.Length==1?$"保留新版「{installed[0].Zh}」({installed[0].Id})，只移除旧模板。":$"移除内置模板「{template.Zh}」。";
+        return new(reply,[new("template",template.Id,"$delete","null")]);
+    }
+
     public static StudioAnswer? Try(Project p,StudioTurn turn,IEnumerable<StudioTurn> history)
     {
-        if(turn.Mode=="chat" || turn.Selected.Length!=0 || turn.AllowDelete || turn.Reference!="")return null;
+        if(turn.Reference!="")return null;
         string input=turn.Text;
         bool list=IsList(input);
+        if(!list && Dismiss(p,turn) is {} dismissed)return dismissed;
+        if(turn.Selected.Length!=0)return null;
         if(!list && Regex.IsMatch(input,@"^(?:是|按|把|改成|改为)?(?:一二三层|三层|上面|刚才|这份|上一条|上次|之前|的|清单|奖励|独立|先古|事件|替换|每层|选择|导入|生成|做成|[，。！\s])+$") && input.Contains("先古"))
         {
             var last=history.LastOrDefault(h=>IsList(h.Text));
@@ -45,7 +77,7 @@ static class AncientPlan
         if(!list)return null;
         if(turn.Mode!="ancient" && !turn.Text.Contains("先古") && !input.Contains("先古") &&
             !input.Contains("三层") && !input.Contains("第三章"))return null;
-        var next=Decode<Project>(Encode(p));
+        var next=StudioPatch.DeepCopy(p);
         HashSet<(int,string)> seen=[];
         List<string> drafts=[];
         int act=0;
@@ -59,8 +91,10 @@ static class AncientPlan
             if(act==0 || !pair.Success)throw new ArgumentException($"第 {Array.IndexOf(lines,line)+1} 行未识别：{line[..Math.Min(35,line.Length)]}。按「一层：」和「名称：机制」分行，整批未写入。");
             string zh=pair.Groups[1].Value.Trim(),desc=pair.Groups[2].Value.Trim();
             if(zh.Length==0||desc.Length==0||!seen.Add((act,zh)))throw new ArgumentException($"第 {act} 层名称重复或为空：{zh}。未写入。");
-            string suffix=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(zh)))[..12];
-            string id=$"Ancient{act}_"+suffix;
+            string id=TemplateId(act,zh);
+            // A pasted old design sheet must not re-create a dismissed or replaced built-in.
+            if(p.HiddenAncientTemplates.Contains(id) ||
+                GameDecompiler.Presets.Any(t=>t.Id==id && p.Items.Any(t.Matches)))continue;
             var existing=next.Items.SingleOrDefault(i=>i.Id==id);
             if(existing!=null)
             {

@@ -182,9 +182,9 @@ sealed record AiSettings
     internal static AiSettings Read(string json)
     {
         var saved=Decode<AiSettings>(json);
-        // The old editor wrote 120 for CLI even though only HTTP exposed a timeout.
-        if(saved.FormatVersion!=0)return saved;
-        return saved with {FormatVersion=1,Profiles=saved.Profiles.Select(p=>p.Cli&&p.TimeoutSeconds==120
+        // v1 used 300s for every new CLI profile. Only migrate that old default.
+        if(saved.FormatVersion>=2)return saved;
+        return saved with {FormatVersion=2,Profiles=saved.Profiles.Select(p=>p.Cli&&p.TimeoutSeconds==300
             ?p with{TimeoutSeconds=CodexSettings.DefaultIdleSeconds}:p).ToArray()};
     }
     internal static AiSettings Load(string folder)
@@ -206,7 +206,8 @@ sealed record AiSettings
             return saved;
         }
         var s=CodexSettings.Load(folder);
-        var fresh=new AiSettings{FormatVersion=1,ActiveProfileId="local",Profiles=[AiProfile.Default(s)],AutoBuild=s.AutoBuild,
+        if(s.TimeoutSeconds==300)s=s with{TimeoutSeconds=CodexSettings.DefaultIdleSeconds};
+        var fresh=new AiSettings{FormatVersion=2,ActiveProfileId="local",Profiles=[AiProfile.Default(s)],AutoBuild=s.AutoBuild,
             AutoDeploy=s.AutoDeploy,AutoFixRounds=s.AutoFixRounds,PreferGpt=s.GptAutonomy};
         fresh.WriteFile(folder);
         return fresh;

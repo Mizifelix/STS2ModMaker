@@ -1,25 +1,11 @@
 'use strict';
 (()=>{
- const panel=$('#assistant'),desk=$('#taskDesk'),composer=$('.taskComposer');
- const prompt=$('#taskPrompt'),options=$('.taskOptions'),send=$('#taskSend');
-
- // Reuse the live controls: tasks.js owns drafts, keyboard handling and dispatch.
- composer.id='taskComposer';
- desk.append(composer);
- composer.append(options);
- prompt.rows=5;
- composer.insertAdjacentHTML('afterbegin','<div id="composerGrip" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="taskPrompt" aria-label="调整输入框高度" title="上下拖动调整输入框 · 双击恢复默认高度"></div>');
- options.insertAdjacentHTML('beforeend','<small class="composerKeys">Shift+Enter 换行</small><button type="button" class="thin" id="composerFull" aria-controls="taskPrompt"></button>');
- options.append(send);
- const compact=$('#taskDesk [data-task=min]');
- compact.textContent='折叠输入';
- compact.title='收为底部细条，保留各栏草稿';
-
+ const panel=$('#assistant'),prompt=$('#taskPrompt'),send=$('#taskSend');
  const grip=$('#composerGrip'),full=$('#composerFull');
- const heightKey='sts2.composerHeight',standard=136,minimum=76;
+ const heightKey='sts2.composerHeight',standard=96,minimum=76;
  let preferred=Number(localStorage.getItem(heightKey))||standard,drag;
  function fit(){
-  // Reserve space above the prompt for the toolbar, lanes and conversation.
+  // Reserve space above the prompt for the toolbar and conversation.
   const maximum=Math.max(minimum,Math.floor(innerHeight*.7)-(panel.dataset.expanded==='true'?245:111));
   const h=Math.max(minimum,Math.min(maximum,Math.round(preferred)));
   panel.style.setProperty('--composer-height',h+'px');
@@ -67,14 +53,14 @@
  function setWriting(on){
   panel.classList.toggle('composerWriting',on);
   full.setAttribute('aria-pressed',String(on));
-  full.innerHTML=on?icon('shrink')+'还原 · Esc':icon('expand')+'全屏写作'
+  full.innerHTML=on?icon('shrink')+'还原 · Esc':icon('expand')+'放大'
  }
  full.onclick=()=>{
   setWriting(!writing());
   prompt.focus({preventScroll:true})
  };
  function beforeSend(){
-  if(writing()&&!send.disabled&&prompt.value.trim())setWriting(false)
+  if(writing()&&!send.disabled&&(prompt.value.trim()||!$('#taskAttachments').hidden))setWriting(false)
  }
  send.addEventListener('click',beforeSend);
  document.addEventListener('keydown',e=>{
@@ -85,7 +71,7 @@
   }else if(e.target===prompt&&e.key==='Enter'&&!e.shiftKey)beforeSend()
  },true);
  new MutationObserver(()=>{
-  if(!panel.classList.contains('taskView')||panel.classList.contains('mini'))setWriting(false);
+  if(writing()&&panel.classList.contains('mini'))setWriting(false);
   fit()
  }).observe(panel,{attributes:true,attributeFilter:['class','data-expanded']});
  window.addEventListener('resize',fit);

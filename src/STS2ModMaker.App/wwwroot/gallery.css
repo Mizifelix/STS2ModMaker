@@ -6,6 +6,13 @@
  padding:var(--wg-pad);color:var(--wg-ink);font:15px/1.6 "Microsoft YaHei UI","Microsoft YaHei",sans-serif;
  background:radial-gradient(ellipse 75% 90% at 45% 0%,#233f513f,transparent 80%),#0c131e;
 }
+
+/* Keep cards proportional on wide shelves instead of adding empty columns. */
+#workGallery[data-kind=card] #galleryGrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,clamp(174px,15cqw,280px)),1fr));gap:clamp(9px,1cqw,20px)}
+#workGallery[data-kind=card] .wgTile .wgArt,#workGallery[data-kind=card] .wgCover{aspect-ratio:500/380;height:auto;flex:none}
+#workGallery[data-kind=event] .wgTile .wgArt,#workGallery[data-kind=event] .wgCover{aspect-ratio:16/9;height:auto;flex:none}
+#workGallery .wgDetailHead,#workGallery .wgTools{flex-wrap:wrap}
+#workGallery .wgTile,#workGallery .wgDetailScroll{min-width:0}
 #workGallery :is(button,input,select){border-radius:9px;font:inherit;line-height:1.4}
 #workGallery button{padding:9px 14px;background:#182638;border:1px solid #34485c;color:#e6edf1;transition:background .16s,border-color .16s,box-shadow .16s}
 #workGallery button:not(:disabled):hover{background:#24384a;border-color:#779d9d;color:#fff}
@@ -45,8 +52,9 @@
 #workGallery .wgArt small{padding:12px}
 #workGallery[data-kind=relic] .wgArt{background:radial-gradient(ellipse at 50% 52%,#385856,#192d39 54%,#101e30 90%)}
 #workGallery[data-kind=relic] .wgArt :is(img,canvas){object-fit:contain;padding:10px;filter:drop-shadow(0 6px 6px #02080e80)}
-#workGallery .wgTile:nth-child(3n+2) .wgEtching{filter:hue-rotate(25deg)}
-#workGallery .wgTile:nth-child(3n+3) .wgEtching{filter:hue-rotate(-24deg)}
+#workGallery .wgCard{position:relative;display:grid;min-width:0}
+#workGallery .wgCard:nth-child(3n+2) .wgEtching{filter:hue-rotate(25deg)}
+#workGallery .wgCard:nth-child(3n+3) .wgEtching{filter:hue-rotate(-24deg)}
 #workGallery .wgPrice{position:absolute;top:11px;left:12px;display:grid;place-items:center;min-width:36px;height:36px;padding:0 5px;border-radius:50%;border:2px solid #ffd590;color:#fff4cd;background:radial-gradient(circle at 35% 28%,#ca704e,#913f34 60%,#482632);font:700 23px/1 Georgia,serif;box-shadow:0 0 0 2px #251c1cb8,0 3px 8px #03091180}
 #workGallery .wgTileInfo{display:flex;flex-direction:column;min-width:0;padding:14px 15px 17px;gap:4px}
 #workGallery .wgTileInfo strong{font-size:18px;letter-spacing:.035em;color:#fae8c1}

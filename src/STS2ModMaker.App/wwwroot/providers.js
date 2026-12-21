@@ -25,6 +25,27 @@ const aiPresets=[
 const aiOpenAI=protocol=>['openai-chat','openai-responses'].includes(protocol);
 const aiReasoning=protocol=>protocol==='codex-cli'||aiOpenAI(protocol);
 const aiModelName=p=>p.model||'CLI 默认模型';
+const aiSlowEffort=effort=>['xhigh','ultra','max'].includes(effort);
+const aiEffortName={none:'默认',low:'极速',medium:'均衡',high:'深度',xhigh:'强力',ultra:'超深',max:'极致'};
+// Anchor to the host's elapsed time, including when re-opening a running task.
+// The display keeps ticking even when polling waits for a response.
+function aiRunClock(node){
+ let timer,id,started,label;
+ function tick(){
+  const text='已用 '+Math.floor((performance.now()-started)/1000)+'s · '+label;
+  if(node.textContent!==text)node.textContent=text
+ }
+ return job=>{
+  node.hidden=!job;
+  if(!job){clearInterval(timer);timer=null;return}
+  const key=job.taskId||job.key,start=performance.now()-(job.seconds||0)*1000;
+  if(!timer||key!==id){
+   clearInterval(timer);id=key;started=start;timer=setInterval(tick,1000)
+  }else started=Math.min(started,start);
+  label=job.local?'本地规则':(aiEffortName[job.effort]||'默认')+(aiSlowEffort(job.effort)?'('+job.effort+')':'')+(job.localTools?' · 本地工具':'');
+  tick()
+ }
+}
 function providerPanel(root,call,options,saved){
  let config,item,version=0,clearKey=false,clearHeaders=false;
  const val=id=>$('#cfg-'+id).value.trim();
@@ -59,7 +80,7 @@ function providerPanel(root,call,options,saved){
     <div class="sharedPrefs">
      <b>通用偏好</b>${check('autoBuild','自动编译验证',data.autoBuild)}
      ${label('最多修复',`<select id="cfg-rounds">${[0,1,2].map(v=>option(v,v+' 轮',data.autoFixRounds===v)).join('')}</select>`)}
-     ${check('autoDeploy',advanced?'构建后自动部署到 mods/':'构建后自动部署到游戏',data.autoDeploy)}
+     ${check('autoDeploy','助手写入后自动编译替换进游戏',data.autoDeploy)}
      ${check('preferGpt','智能判断',data.preferGpt)}
     </div>
     <div class="row profileFoot">
@@ -90,12 +111,12 @@ function providerPanel(root,call,options,saved){
  function preset(code){
   const [,name,protocol,baseUrl,model]=aiPresets.find(p=>p[0]===code);
   const cli=config.profiles.find(p=>p.id==='local');
-  edit({id:'',name,protocol,baseUrl,model,codexPath:cli.codexPath,reasoningEffort:code==='cli'?'low':'none',stream:true,strictJson:true,fastMode:false,timeoutSeconds:code==='cli'?300:120})
+  edit({id:'',name,protocol,baseUrl,model,codexPath:cli.codexPath,reasoningEffort:code==='cli'?'low':'none',stream:true,strictJson:true,fastMode:false,timeoutSeconds:120})
  }
  function edit(p){
   item=p;begin();clearKey=false;clearHeaders=false;
   const isCli=p.protocol==='codex-cli',claude=p.protocol==='anthropic',gemini=p.protocol==='gemini';
-  const effort=label('思考强度',`<select id="cfg-effort">${options(p.reasoningEffort,p.protocol)}</select>`);
+  const effort=label('思考强度 <small id="cfg-slow" hidden>· 深度较慢，推荐极速/均衡</small>',`<select id="cfg-effort">${options(p.reasoningEffort,p.protocol)}</select>`);
   const proto=`<select id="cfg-protocol" ${p.id==='local'?'disabled':''}>${Object.entries(aiProtocols).map(([code,name])=>option(code,name,code===p.protocol)).join('')}</select>`;
   const keyField=`<div class="secret row">${field('key','',p.hasApiKey?'已保存 '+p.apiKeyMask+' · 留空保留':'本机地址可免填','password')}${button('clearKey','清除')}</div>`;
   const modelField=`<div class="row modelField">${field('model',p.model,isCli?'留空使用 CLI 默认模型':'填写或拉取模型名称（必填）')}
@@ -107,7 +128,7 @@ function providerPanel(root,call,options,saved){
    ${(isCli?`<details class="cfgMore both" ${advanced?'open':''}><summary>本机程序位置 · 自动定位</summary>${label('本机程序位置',field('path',p.codexPath,'codex.exe 或 codex.cmd'),'both')}</details>`:
       label('接口地址',field('base',p.baseUrl,'https://…/v1'))+label('访问密钥',keyField))+label('模型名称',modelField,'both')}
    ${aiOpenAI(p.protocol)?label('图像模型 ID · 可选（留空不生图，调用可能单独计费）',field('imageModel',p.imageModel??'','需支持 /images/generations 返回 PNG · b64_json'),'both'):''}
-   ${isCli?effort+label('空闲超时 · 秒（1–3600）',field('timeout',p.timeoutSeconds,'300','number'))+
+   ${isCli?effort+label('空闲超时 · 秒（1–3600）',field('timeout',p.timeoutSeconds,'120','number'))+
       '<small class="both">有新进展自动续时；每轮最多等待空闲时长的 4 倍，最长 1 小时。可随时停止。</small>':`<div class="cfgRange both">
     ${aiReasoning(p.protocol)?effort:claude?label('思考预算',field('budget',p.thinkingBudget,'关闭','number')):''}
     ${label('超时 · 秒',field('timeout',p.timeoutSeconds,'120','number'))}
@@ -125,11 +146,15 @@ function providerPanel(root,call,options,saved){
       ${label('附加请求头 · 每行一个“名称: 值”',`<div class="secret row"><textarea id="cfg-headers" rows="2" autocomplete="off" spellcheck="false" placeholder="${p.hasExtraHeaders?'已保存 · 留空保留':'X-Title: Workshop'}"></textarea>${button('clearHeaders','清除')}</div>`)}</div>
     </details>`}
    </div>`;
+  if(aiReasoning(p.protocol)){
+   $('#cfg-effort').onchange=()=>$('#cfg-slow').hidden=!aiSlowEffort(val('effort'));
+   $('#cfg-effort').onchange()
+  }
   $('#cfg-protocol').onchange=e=>{
    const proto=e.target.value,local=config.profiles.find(pr=>pr.id==='local');
    edit({...item,protocol:proto,name:val('name'),model:proto==='codex-cli'?'':val('model'),baseUrl:$('#cfg-base')?val('base'):'',codexPath:local.codexPath,
     imageModel:aiOpenAI(p.protocol)&&aiOpenAI(proto)?val('imageModel'):'',
-    stream:true,strictJson:true,fastMode:false,reasoningEffort:proto==='codex-cli'?'low':'none',timeoutSeconds:proto==='codex-cli'?300:isCli?120:num('timeout')??120});
+    stream:true,strictJson:true,fastMode:false,reasoningEffort:proto==='codex-cli'?'low':'none',timeoutSeconds:proto==='codex-cli'||isCli?120:num('timeout')??120});
    if(item.hasApiKey||item.hasExtraHeaders)notice('更换协议后请重新填写或清除凭据。')
   };
   $('#cfg-models').onchange=e=>{if(e.target.value){$('#cfg-model').value=e.target.value;notice('已选择模型，请测试连接后保存。')}};
@@ -141,7 +166,7 @@ function providerPanel(root,call,options,saved){
  function readProfile(){
   const protocol=val('protocol');
   const data={id:item.id,name:!advanced&&item.id==='local'&&item.name==='本机 Codex CLI'&&val('name')==='本机助手'?item.name:val('name'),protocol,model:val('model'),reasoningEffort:aiReasoning(protocol)?val('effort'):'none',fastMode:!!$('#cfg-fastMode')?.checked};
-  return protocol==='codex-cli'?{...data,codexPath:val('path'),timeoutSeconds:num('timeout')??300}:{...data,baseUrl:val('base'),apiKey:val('key'),clearApiKey:clearKey,
+  return protocol==='codex-cli'?{...data,codexPath:val('path'),timeoutSeconds:num('timeout')??120}:{...data,baseUrl:val('base'),apiKey:val('key'),clearApiKey:clearKey,
    imageModel:aiOpenAI(protocol)?val('imageModel'):'',
    proxyUrl:val('proxy'),extraHeaders:val('headers'),clearExtraHeaders:clearHeaders,stream:!!$('#cfg-stream')?.checked,strictJson:!!$('#cfg-strict')?.checked,
    temperature:num('temp'),maxTokens:num('tokens'),timeoutSeconds:num('timeout')??120,thinkingBudget:protocol==='anthropic'?num('budget'):null}

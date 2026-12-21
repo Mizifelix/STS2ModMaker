@@ -15,7 +15,7 @@ static class AncientChat
 
     public static StudioAnswer? Try(Project p,StudioTurn turn,string[] images)
     {
-        if(turn.Mode is not ("direct" or "review" or "instant") || turn.AllowDelete || turn.Reference!="")return null;
+        if(turn.Mode is not ("direct" or "review" or "instant") || turn.Reference!="")return null;
         var focus=turn.Selected.Length==1?turn.Selected[0]:turn.Focus;
         if(images.Length==0 && !Chapter.IsMatch(turn.Text) && !turn.Text.Contains("先古") &&
            !p.Items.Any(i=>i.Kind=="relic" && (i.Id==focus?.Id || i.Zh!="" && turn.Text.Contains(i.Zh))))return null;
@@ -35,7 +35,7 @@ static class AncientChat
             else lines.AddRange(row.Split(['，',',','。',';','；'],StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries));
         }
         if(lines.Count==0 || lines.Any(line=>line.Length>550))return null;
-        var next=Decode<Project>(Encode(p));
+        var next=StudioPatch.DeepCopy(p);
         var relics=next.Items.Where(i=>i.Kind=="relic").ToArray();
         var item=relics.SingleOrDefault(i=>i.Id==focus?.Id && focus.Kind=="relic");
         HashSet<int> used=[];

@@ -3,79 +3,35 @@ namespace Maker.Core;
 
 static partial class Smoke
 {
-    // Exercise the actual dialog without consulting an installed game or allowing any deployment.
-    static async Task ModPreflightUi(WebView2 view,Func<string,string,Task> wait,Func<string,string,Task> check,Func<string,Task> capture)
+    static async Task QuickButtonsUi(WebView2 view,Func<string,string,Task> wait,Func<string,string,Task> check)
     {
         await check("""
-            const state=window.preflightTest={api,project:JSON.stringify(p),revision:live.revision,
-              normal:'NewMod · 我的普通卡牌包',unsafe:'</textarea><i id="modInjected">测试 & 模组</i>',requests:0,writes:[]};
+            const state=window.replaceProbe={api,project:JSON.stringify(p),revision:live.revision,calls:[]};
             api=async(route,data)=>{
-              if(route==='ancientPreflight'){
-                if(data.projectId!==p.id||Object.keys(data).length!==1)throw Error('预检参数错误');
-                state.requests++;
-                return {stamp:'fixture',mods:[state.normal],conflicts:[],pause:'',paused:'',...state.next}
-              }
-              if(['ancientPlay','ancientRestore','ancientValidate','save','build','game','deploy','mods'].includes(route)){
-                state.writes.push(route);throw Error('测试禁止写入或启动游戏')
-              }
-              return state.api(route,data)
+              if(['projectSync','preview','ancientCatalog','artFit','codex/tasks/state'].includes(route))return state.api(route,data);
+              if(route!=='quickReplace')throw Error('意外路由：'+route);
+              state.calls.push(data);
+              if(data.id!==p.id||data.launchGame||data.project)throw Error('替换参数错误');
+              return {locked:state.calls.length===1,message:state.calls.length===1?'游戏正在运行占用模组文件':'已部署：模拟目录 · PCK 未变',
+                build:{id:p.id,log:'模拟构建日志'},revision:live.revision,packSkipped:true}
             };
-            return !modal.open&&!live.uploading&&!dirty
-            ""","工作台 预检使用隔离数据，不连接游戏");
-        async Task Open(string fixture)
-        {
-            await view.ExecuteScriptAsync("preflightTest.next="+fixture+";$('#hallPlay').click()");
-            await wait("!!$('#popup[open] #modPreflight')&&live.uploading","工作台 先古替换等待模组预检");
-        }
-        async Task Cancel()
-        {
-            await view.ExecuteScriptAsync("$('#modCancel').click()");
-            await wait("!live.uploading&&!modal.open&&!$('#hallPlay').disabled","工作台 关闭预检并解除按钮占用");
-        }
+            return !modal.open&&!live.uploading&&!dirty&&!!$('#hallLaunch')&&!!$('#top [data-act=game]')
+            ""","工作台 独立游戏按钮，拦截替换请求");
         try
         {
-            await Open("{}");
+            await view.ExecuteScriptAsync("$('#hallPlay').click()");
+            await wait("!live.uploading&&!!$('[data-live=retryReplace]')&&!modal.open&&$('#liveBar').innerText.includes('游戏正在运行占用模组文件')",
+                "工作台 模拟占用，显示关闭游戏后重试按钮，无预检弹窗");
+            await view.ExecuteScriptAsync("$('[data-live=retryReplace]').click()");
+            await wait("!live.uploading&&!$('[data-live=retryReplace]')&&$('#liveBar').innerText.includes('PCK 未变')","工作台 明确允许关闭后重试");
+            await view.ExecuteScriptAsync("$('#top [data-act=quickReplace]').click()");
+            await wait("!live.uploading&&replaceProbe.calls.length===3","工作台 顶栏和先古殿堂统一替换");
             await check("""
-                return $('#modList').readOnly&&$('#modList').value===preflightTest.normal&&
-                  modal.innerText.includes('27 件')&&modal.innerText.includes('SpireWorkshopAncients')&&
-                  !$('#modConfirm').disabled&&!$('#modPause')&&!$('#modRestore')
-                ""","工作台 普通 NewMod 可保留并列出，不要求暂停");
-            await Cancel();
-            await Open("{conflicts:['重复的先古替换：OtherMod','旧版清单：OtherMod/OtherMod.json']}");
-            await check("""
-                return $('#modConflicts').readOnly&&$('#modConflicts').value===preflightTest.next.conflicts.join('\n\n')&&
-                  !$('#modConfirm')&&!$('#modRestore')&&!$('#modPause')
-                ""","工作台 冲突详情完整且无继续、暂停或恢复入口");
-            await capture("layout-mod-conflict");
-            await Cancel();
-            await Open("{mods:['NewMod · 先古与卡牌'],pause:'NewMod/NewMod.json'}");
-            await check("""
-                const agree=$('#modPause'),submit=$('#modConfirm');
-                if(agree.checked||!submit.disabled||!modal.innerText.includes(preflightTest.next.pause))return false;
-                agree.click();
-                if(submit.disabled)return false;
-                agree.click();
-                return submit.disabled&&!agree.checked
-                ""","工作台 暂停本工程旧包必须显式勾选，取消勾选重新锁定");
-            await capture("layout-mod-pause");
-            await Cancel();
-            await Open("{mods:[],paused:'NewMod/NewMod.json'}");
-            await check("""
-                return $('#modRestore').offsetWidth>0&&!$('#modPause')&&!$('#modConfirm').disabled&&
-                  modal.innerText.includes(preflightTest.next.paused)
-                ""","工作台 已暂停时提供恢复原包入口");
-            await Cancel();
-            await Open("{mods:[preflightTest.unsafe],conflicts:[preflightTest.unsafe]}");
-            await check("""
-                return !$('#modInjected')&&$('#modList').value===preflightTest.unsafe&&$('#modConflicts').value===preflightTest.unsafe
-                ""","工作台 模组显示名与冲突详情不解析 HTML");
-            await Cancel();
-            await check("""
-                return preflightTest.requests===5&&!preflightTest.writes.length&&!busy&&!dirty&&
-                  JSON.stringify(p)===preflightTest.project&&live.revision===preflightTest.revision
-                ""","工作台 五次取消无保存、部署、恢复或启动，工程与修订未变");
+                return replaceProbe.calls.map(c=>c.closeGame).join(',')==='false,true,false'&&
+                  !busy&&!dirty&&!modal.open&&JSON.stringify(p)===replaceProbe.project&&live.revision===replaceProbe.revision
+                ""","工作台 三次请求不启动游戏，只有显式重试允许关闭游戏");
         }
-        finally {await view.ExecuteScriptAsync("api=preflightTest.api;delete window.preflightTest");}
+        finally {await view.ExecuteScriptAsync("api=replaceProbe.api;delete window.replaceProbe;$('[data-live=dismiss]')?.click();buildResult=null;buildLog=''");}
     }
 
     static async Task WorkbenchUi(WebView2 view,Func<string,string,Task> wait,Func<string,string,Task> check,Func<string,Task> capture,Func<int,int,Task> resize)
@@ -112,14 +68,13 @@ static partial class Smoke
             ""","工作台 事件第二屏只读切换");
         await Js("$('#ancientOpen').click()");
         await wait("$('#ancientHall')?.dataset.ready==='true'","工作台 直达先古殿堂");
-        await ModPreflightUi(view,wait,check,capture);
         await check("""
             for(const act of [3,2,1]){
               $('[data-hall-act="'+act+'"]').click();
               if(document.querySelectorAll('#hallGrid [data-hall-option][data-ready=true]').length!==9)return false;
             }
             return !p.items.length
-            ""","工作台 三章各九项就绪，取消游戏替换不写入");
+            ""","工作台 三章各九项就绪，浏览不写入");
         await Task.Delay(300);
         await capture("layout-ancients-v4");
         await Js("$('#hallDraw').click()");
@@ -201,10 +156,74 @@ static partial class Smoke
         await Js("dropFixture($('.wgCover'),testIcon)");
         await wait("$('.wgCover img')?.naturalWidth===256&&p.items.find(i=>i.kind==='card').png===testIcon","工作台 关联卡图鉴原位换图");
         await Js("delete window.dropFixture;delete window.testIcon;");
+        await MarqueeUi(view,wait,check);
         await Js("project(window.fromWorkbench);delete window.fromWorkbench;go('cardShelf')");
         await wait("!!$('#galleryEdit')&&!!$('[data-gallery-item]')","工作台 已有卡牌可检索");
         await Js("$('#galleryEdit').click()");
         await wait("page==='card'&&current().kind==='card'","工作台 从图鉴直达编辑");
         await Js("go('overview')");
+    }
+
+    static async Task MarqueeUi(WebView2 view,Func<string,string,Task> wait,Func<string,string,Task> check)
+    {
+        Task<string> Js(string s)=>view.ExecuteScriptAsync(s);
+        await check("""
+            const card=template.items.find(i=>i.kind==='card');
+            const sample={...structuredClone(template),id:'MarqueeTest'+Date.now(),items:[]};
+            for(let n=0;n<12;n++)sample.items.push({...structuredClone(card),id:'Card'+n,customExtraMembers:'private int counter;'});
+            project(sample,false);
+            window.dragTest={
+              sent:JSON.stringify(p),
+              point(target,kind,x,y){
+                target.dispatchEvent(new PointerEvent('pointer'+kind,{clientX:x,clientY:y,pointerId:1,pointerType:'mouse',bubbles:true}))
+              },
+              key(key,ctrlKey=false){
+                document.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey,bubbles:true,cancelable:true}))
+              }
+            };
+            save(true);
+            return !!$('.pillarList .quickDelete')&&!!$('#multiActions')
+            ""","多选 独立测试工程与快捷删除入口");
+        await wait("!dirty&&!!live.revision","多选 初始工程已保存");
+        await Js("""
+            (()=>{
+              dragTest.before=live.revision;
+              const lane=$('.pillar[data-kind=card] .pillarList'),r=lane.getBoundingClientRect();
+              dragTest.point(lane,'down',r.left+2,r.top+2);
+              dragTest.point(lane,'move',r.left+85,r.bottom-2)
+            })()
+            """);
+        await wait("!$('#selectionBox').hidden&&$('.pillar[data-kind=card] .pillarList').scrollTop>50&&chosen().length>=2",
+            "多选 WebView2 真实布局下拉框与边缘自动滚屏");
+        await check("""
+            const lane=$('.pillar[data-kind=card] .pillarList'),r=lane.getBoundingClientRect();
+            dragTest.point(lane,'up',r.left+85,r.bottom-2);
+            const n=chosen().length;
+            if($('#multiActions').hidden||!$('.overviewItem [data-pick]').checked)return false;
+            $('#overviewFilter').focus();dragTest.key('Delete');$('#overviewFilter').blur();
+            if(p.items.length!==12)return false;
+            dragTest.key('Delete');
+            return p.items.length===12-n&&!!$('#undoDelete')&&!chosen().length
+            ""","多选 输入框键盘保护与 Delete 立即批量删除");
+        await wait("!dirty&&live.revision!==dragTest.before","多选 批量删除已自动保存");
+        await Js("dragTest.key('z',true)");
+        await wait("!dirty&&live.revision===dragTest.before&&JSON.stringify(p)===dragTest.sent&&chosen().length>=2",
+            "多选 Ctrl+Z 恢复勾选、图片、代码及磁盘哈希");
+        await check("""
+            $('#multiClear').click();
+            go('card');
+            const line=$('.editTabs .tabs'),first=line.querySelector('[data-pick]');
+            const r=first.getBoundingClientRect(),x=r.left+3,y=r.top+3;
+            dragTest.point(first,'down',x,y);
+            dragTest.point(line,'move',x+40,y);
+            dragTest.point(line,'up',x+40,y);
+            if(!first.checked)return false;
+            line.querySelector('.quickDelete').click();
+            if(p.items.length!==11)return false;
+            $('#undoDelete').click();
+            return chosen().length===1&&JSON.stringify(p)===dragTest.sent
+            ""","多选 横向标签滑选、单删、点击撤销");
+        await wait("!dirty&&live.revision===dragTest.before","多选 连续快删与撤销保存完成");
+        await Js("delete window.dragTest");
     }
 }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>尖塔工坊 · Codex 多任务</title>
+<title>尖塔工坊 · AI 助手</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/assistant.css">
@@ -35,6 +35,10 @@
 <script defer src="/composer.js"></script>
 <link rel="stylesheet" href="/live.css">
 <script defer src="/live.js"></script>
+<link rel="stylesheet" href="/marquee.css">
+<script defer src="/marquee.js"></script>
+<link rel="stylesheet" href="/autofit.css">
+<script defer src="/autofit.js"></script>
 <link rel="stylesheet" href="/imageDesk.css">
 </head>
 <body>
@@ -42,85 +46,68 @@
   <div class="brand"><svg viewBox="0 0 48 50" fill="none"><path d="M24 2 45 13v24L24 48 3 37V13Z" stroke="#daa65f" stroke-width="1.5"/><path d="M24 6 19 21l2 2-6 9L9 35h30l-7-4-5-8 2-2Z" fill="#ffd38d"/><path d="M24 6 19 21l2 2-6 9L9 35h15Z" fill="#75c9b8"/><path d="m24 20-3 6 3 4 3-4z" fill="#182033"/><path d="m11 14 1 4 3 1-3 1-1 4-1-4-3-1 3-1zm26 0 1 4 3 1-3 1-1 4-1-4-3-1 3-1zM21 38h6l-3 4z" fill="#efbd84"/></svg>
    <div>尖塔工坊<button type="button" class="releaseLink" data-act="workshopAbout" title="复制发行版链接或 AI 改造命令">开源与升级</button></div></div>
   <div id="top" class="row stretch"></div>
+  <div id="multiActions" role="group" aria-label="多选操作" hidden>
+    <b id="multiCount" aria-live="polite"></b>
+    <button id="multiDelete" class="thin del" aria-keyshortcuts="Delete Backspace">🗑️ 删除已选 (Delete)</button>
+    <button id="multiCodex" class="thin">✨ 发给 Codex 批量处理</button>
+    <button id="multiAll" class="thin ghost" title="全选当前列表的筛选结果">全选</button>
+    <button id="multiClear" class="thin ghost">清空</button>
+  </div>
 </header>
 <div id="workspace">
-  <aside><div><button id="taskOpen" aria-controls="taskDesk" title="Codex 多任务 · Ctrl+J">Codex 多任务</button><nav id="nav"></nav></div><div id="sidefoot"><div>适配基线 <b>v0.115.0</b></div><div><i></i> 本地工程 · AI 可选</div></div></aside>
+  <aside><div><nav id="nav"></nav></div><div id="sidefoot"><div>适配基线 <b>v0.115.0</b></div><div><i></i> 本地工程 · AI 可选</div></div></aside>
   <section id="liveBar" aria-label="工程实况" hidden></section>
   <main id="main"><div class="empty">正在读取原版索引…</div></main>
-  <section id="assistant" aria-label="造物助手" data-expanded="false">
-    <div id="aiGrip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整助手高度" title="上下拖动调整高度 · 双击恢复标准高度"></div>
-    <section id="taskDesk" aria-label="Codex 多任务">
-      <div class="taskBar row">
-        <b class="row" id="taskBrand">Codex</b>
-        <button class="thin" data-task="new" id="taskNew">＋ 新任务</button>
-        <button class="thin" id="fastOpen" title="本地组合效果与机制，不调用模型">极速造卡</button>
-        <button class="thin" id="ancientOpen" data-go="ancients" title="分章浏览选项、试选与奖励">先古殿堂</button>
-        <small id="taskCount"></small>
-        <div class="grow"></div>
-        <button class="thin ghost" data-task="framework">框架源码</button>
-        <button class="thin ghost" id="taskModel" data-task="settings" title="本机 Codex CLI · 连接与模型设置"></button>
-        <button class="thin ghost" data-task="legacy">造物助手</button>
-        <button class="thin ghost" id="taskFold" data-task="fold">展开任务 ↑</button>
-        <button class="thin ghost" data-task="min">最小化</button>
+  <section id="assistant" aria-label="AI 助手" data-expanded="false">
+    <div id="taskDesk">
+      <div id="taskBar">
+        <strong id="taskBrand">✦ <span>AI 助手</span><small id="taskAuthority">全权工作模式</small></strong>
+        <button id="taskHistory" aria-controls="taskList" aria-expanded="false">历史对话 ▾</button>
+        <button id="taskNew" title="Ctrl+J">＋ 新对话</button>
+        <button id="taskClear" title="停止任务并清空当前工程全部对话">🗑️ 清空全部</button>
+        <button id="taskContext">全工程</button>
+        <button id="taskReference" hidden></button>
+        <button id="taskAutoDeploy" aria-pressed="false" title="开启后，助手写入工程时自动编译替换，不会关闭或启动游戏" disabled>⚡ 自动编译替换</button>
+        <button id="taskModel" title="连接、模型与思考档位">模型设置 ⚙</button>
+        <button id="taskMore" aria-controls="taskMenu" aria-expanded="false">更多 ▾</button>
+        <button id="composerFull" aria-controls="taskPrompt">放大</button>
+        <button id="taskFold">收起</button>
       </div>
-      <div class="taskBody">
-        <div id="taskList" aria-label="本工程的任务"></div>
-        <div class="taskWork">
-          <div id="taskLanes" aria-label="四个独立工作栏"></div>
-          <div id="taskFlow" role="log" aria-live="polite"></div>
-          <div class="taskComposer">
-            <div class="row taskOptions">
-              <select id="taskMode" aria-label="任务模式"><option value="direct">直接修改</option><option value="instant">极速草稿</option><option value="ancient">先古预览</option><option value="review">先预览</option><option value="chat">只聊天</option></select>
-              <span id="taskContext"></span>
-              <button class="thin" id="taskReference" data-task="detach" hidden></button>
-              <label class="row" id="taskSelectedLabel" hidden><input id="taskSelected" type="checkbox">仅勾选项</label>
-              <label class="row" id="taskDeleteLabel"><input id="taskDelete" type="checkbox">本轮允许删除</label>
-              <small class="grow" id="taskNote"></small>
-              <button id="taskStop" data-task="stop" class="thin" hidden>停止本轮</button>
-            </div>
-            <div class="row taskInput">
-              <textarea id="taskPrompt" maxlength="16000" aria-label="发给 Codex 的消息" rows="2" placeholder="聊玩法、改当前卡牌，或让 Codex 写一份共用框架…"></textarea>
-              <button id="taskSend" data-task="send" title="Enter 发送 · Shift+Enter 换行">发送 ↑</button>
-            </div>
-          </div>
+      <div id="taskList" class="aiMenu" hidden></div>
+      <div id="taskMenu" class="aiMenu" hidden>
+        <label><input name="taskMode" type="radio" value="direct" checked>自动处理</label>
+        <label><input name="taskMode" type="radio" value="instant">仅本地 · 0 token</label>
+        <label><input name="taskMode" type="radio" value="review">先预览再应用</label>
+        <label title="仅允许修改选中目标，不同时调整关联内容。"><input id="taskStrict" type="checkbox">严格仅改已选</label>
+        <label title="按需核实游戏 API；启用后本机 CLI 可运行系统命令。"><input id="taskTools" type="checkbox">启用本地反编译工具</label>
+        <button id="taskMedia">先古附图</button>
+        <button id="taskAncient">分章清单预览</button>
+        <button id="fastOpen">极速造卡</button>
+        <button id="ancientOpen" data-go="ancients">先古殿堂</button>
+      </div>
+      <div id="taskFlow" role="log" aria-live="polite"></div>
+      <div id="taskProgress" hidden>
+        <span id="taskPhase" role="status"></span><span id="taskElapsed"></span>
+        <button id="taskFastRetry">改用极速重试</button>
+      </div>
+      <div id="taskComposer">
+        <div id="composerGrip" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="taskPrompt" aria-label="调整输入框高度" title="上下拖动调整输入框 · 双击恢复默认高度"></div>
+        <div id="taskAttachments" role="list" aria-label="待发送图片" hidden></div>
+        <textarea id="taskPrompt" rows="5" maxlength="16000" aria-label="发给 AI 助手的消息" placeholder="描述想做的改动，或直接拖入、粘贴图片…"></textarea>
+        <div class="sendRail">
+          <input id="taskFile" type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,.jpg,.jpeg,.webp,.bmp,.gif,.png">
+          <button type="button" id="taskAttach" title="一次最多 6 张 · PNG、JPEG、WebP、BMP 或 GIF 首帧">📎 丢图</button>
+          <button type="button" id="taskPhoto">图库</button>
+          <small id="taskHint">Ctrl+K 聚焦　 Shift+Enter 换行</small>
+          <button id="taskSend" class="primary" disabled>✦ 发送</button>
         </div>
       </div>
-    </section>
-    <div class="aiTop">
-      <h2 class="aiTitle"><span class="aiSpark"></span>造物助手</h2>
-      <label id="aiConnection"><i></i><select id="aiProfile" aria-label="接口方案"></select></label>
-      <select id="aiEffort" aria-label="思考强度" title="思考强度"></select>
-      <div class="aiLink">
-        <label class="scopePicker"><span id="aiTarget">当前条目</span><select id="aiScope" aria-label="修改范围"></select></label>
-        <button data-ai="clearBatch" title="清空勾选" aria-label="清空勾选" id="aiClearBatch" hidden>×</button>
-      </div>
-      <button type="button" id="aiAutonomy" data-ai="autonomy" aria-pressed="true" title="智能判断 · 仅允许简单指令使用本地快模">智能判断</button>
-      <label class="aiDelete"><input type="checkbox" id="aiDelete"><span>本轮允许删除</span></label>
-      <button data-ai="art" id="aiArt" class="thin ghost" title="定位当前条目的插画区" hidden></button>
-      <div id="aiProgress" role="status" hidden><b></b><small></small></div>
-      <span id="aiTimer" hidden></span>
-      <div class="grow"></div>
-      <button data-ai="clear" class="ghost thin" title="清空记录，开启新对话">新对话</button>
-      <button data-ai="settings" id="aiPrefs" class="ghost thin" aria-label="接口方案与助手设置" title="接口方案与助手设置"></button>
-      <button data-ai="size" id="aiSize" class="ghost thin" title="放大底部工作栏">放大</button>
-      <button data-ai="toggle" id="aiExpand" class="ghost thin" title="展开对话记录"></button>
-      <button data-ai="close" id="aiClose" class="ghost thin" title="只看需求框 · Esc"></button>
-      <button data-ai="minimize" id="aiMin" class="ghost thin" title="最小化 · 留出编辑空间">最小化</button>
-      <button data-ai="send" id="aiSend" disabled>✦ 发送生成</button>
     </div>
-    <button id="aiRestore" data-ai="restore" title="恢复大需求框 · Ctrl+K">✦ 造物助手　展开需求框　↑</button>
-    <div id="aiHint" role="status" hidden></div>
     <div id="aiSettings" hidden></div>
-    <div id="aiFeed" role="log" aria-live="polite"></div>
-    <div class="aiCompose">
-      <div class="aiField">
-        <textarea id="aiPrompt" rows="4" wrap="soft" maxlength="16000" placeholder="描述你想做的玩法，例如：新增药水 液态星辉，稀有，战斗使用，获得 2 点能量并抽 3 张牌…" title="Enter 发送 · Shift+Enter 换行 · Ctrl+K 聚焦" aria-label="发给助手的需求"></textarea>
-        <span class="aiKeys"><kbd>Ctrl+K</kbd> 聚焦　 <kbd>Shift+Enter</kbd> 换行　 <kbd>Enter</kbd> 发送</span>
-      </div>
-    </div>
   </section>
 </div>
 <footer><button type="button" id="liveSync" hidden title="立即读取当前工程的磁盘版本"></button><div id="status">正在载入…</div><div id="stats"></div></footer>
 <dialog id="popup"></dialog><div role="status" id="toast"></div>
+<div id="selectionBox" hidden></div>
 </body>
 </html>

@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using static Maker.Core.Workspace;
 namespace Maker.Core;
@@ -7,6 +10,46 @@ sealed partial class ModCodeGenerator
 {
     public int TextureHits {get;private set;}
     public int TextureMisses {get;private set;}
+    internal int MemoryHits {get;private set;}
+    internal TimeSpan TextureElapsed {get;private set;}
+    // ProjectStore shares immutable base64 strings across revisions. Equal strings from a
+    // fresh request hit the same digest, without retaining the original project in memory.
+    readonly record struct ImageKey(string Digest,string Kind,ArtFit? Fit);
+    static readonly ConditionalWeakTable<string,string> digests=new();
+    static readonly Dictionary<ImageKey,(byte[] Raw,byte[] Ctex)> images=[];
+    static readonly Queue<ImageKey> order=[];
+    static long cachedBytes;
+
+    (byte[] Raw,byte[] Ctex) ImageBytes(string png,string kind,ArtFit? fit)
+    {
+        long start=Stopwatch.GetTimestamp();
+        var digest=digests.GetValue(png,static s=>Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(s.AsSpan()))));
+        var key=new ImageKey(digest,kind,fit);
+        lock(images)
+        {
+            if(images.TryGetValue(key,out var image))
+            {
+                MemoryHits++;
+                TextureHits++;
+            }
+            else
+            {
+                var raw=Convert.FromBase64String(png);
+                image=(raw,Texture(fit==null?raw:ArtFitter.Fit(raw,kind,fit)));
+                images.Add(key,image);
+                order.Enqueue(key);
+                cachedBytes+=raw.Length+image.Ctex.Length;
+                while(images.Count>128 || cachedBytes>256L*1024*1024)
+                {
+                    images.Remove(order.Dequeue(),out var old);
+                    cachedBytes-=old.Raw.Length+old.Ctex.Length;
+                }
+            }
+            TextureElapsed+=Stopwatch.GetElapsedTime(start);
+            return image;
+        }
+    }
+
     // The cache key describes the source, the sidecar authenticates the encoded bytes.
     readonly Dictionary<string,byte[]> converted=[];
     byte[] Texture(byte[] png)
@@ -39,9 +82,15 @@ sealed partial class ModCodeGenerator
         {
             if(pack)
             {
-                byte[] bytes=Convert.FromBase64String(png);
-                files.Add(root[6..]+id+".png",bytes);
-                files.Add(root[6..]+id+".ctex",Texture(bytes));
+                // Never recenter animation frames or atlas pages: their pivots/UVs are authored.
+                var image=id switch
+                {
+                    "portrait"=>ImageBytes(png,"character",i.ArtFit),
+                    "avatar"=>ImageBytes(png,"avatar",new()),
+                    _=>ImageBytes(png,"frame",null)
+                };
+                files.Add(root[6..]+id+".png",image.Raw);
+                files.Add(root[6..]+id+".ctex",image.Ctex);
             }
             return root+id+".ctex";
         }
@@ -49,13 +98,14 @@ sealed partial class ModCodeGenerator
         if(pack)foreach(var (key,data) in m.Spine)
         {
             var path=root[6..]+"spine/"+key;
-            byte[] bytes=Convert.FromBase64String(data);
-            files.Add(path,bytes);
             if(key.EndsWith(".png",StringComparison.OrdinalIgnoreCase))
             {
-                files.Add(path+".ctex",Texture(bytes));
+                var image=ImageBytes(data,"atlas",null);
+                files.Add(path,image.Raw);
+                files.Add(path+".ctex",image.Ctex);
                 files.Add(path+".import",System.Text.Encoding.UTF8.GetBytes($"[remap]\nimporter=\"texture\"\ntype=\"CompressedTexture2D\"\npath=\"res://{path}.ctex\"\n"));
             }
+            else files.Add(path,Convert.FromBase64String(data));
         }
         string Resource(params string[] extensions)=>m.Spine.Keys.FirstOrDefault(k=>extensions.Contains(Path.GetExtension(k),StringComparer.OrdinalIgnoreCase)) is {} file?root+"spine/"+file:"";
         string rig=Resource(".tres",".res"),atlas=Resource(".spatlas",".atlas"),skeleton=Resource(".spskel",".skel");

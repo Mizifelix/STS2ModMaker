@@ -71,6 +71,56 @@ static class ProjectCompletion
     ];
     static bool Matches(string a,string b)=>a.Equals(b,StringComparison.OrdinalIgnoreCase);
 
+    // Run before Resolve: otherwise a dangling @id can be interpreted as a request to
+    // create a new token. Match typed project IDs, never labels, game classes or custom C#.
+    internal static void UnlinkRemoved(Project before,Project next)
+    {
+        static IEnumerable<string> LocalIds(Project p)
+        {
+            foreach(var i in p.Items)
+            {
+                yield return i.Id;
+                if(i.CustomPower!=null)yield return i.Id+"Power";
+            }
+            foreach(var power in p.Powers)yield return power.Id;
+        }
+        var removed=LocalIds(before).Except(LocalIds(next),StringComparer.OrdinalIgnoreCase)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(removed.Count==0)return;
+        bool Missing(string value)=>value.TrimStart().StartsWith('@') && removed.Contains(value.TrimStart()[1..].Trim());
+        string Keep(string value)=>Missing(value)?"":value;
+        foreach(var i in next.Items)
+        {
+            if(Missing(i.Pool))i.Pool=i.Kind switch{
+                "card"=>"ColorlessCardPool","relic"=>"SharedRelicPool","potion"=>"SharedPotionPool",_=>""};
+            if(i.StartingDeck.RemoveAll(Missing)!=0 && i.StartingDeck.Count==0)i.StartingDeck=StarterDeck();
+            if(i.StartingRelics.RemoveAll(Missing)!=0 && i.StartingRelics.Count==0)i.StartingRelics.Add("BurningBlood");
+            if(i.Team.RemoveAll(Missing)!=0 && i.Team.Count==0)i.Team.Add("LeafSlimeS");
+            i.Effects.RemoveAll(e=>Missing(e.Ref));
+            foreach(var move in i.Moves)
+            {
+                move.Buff=Keep(move.Buff);
+                move.Debuff=Keep(move.Debuff);
+            }
+            if(i.Kind!="event")continue;
+            var rule=i.Spawn;
+            rule.RequireRelic=Keep(rule.RequireRelic);
+            rule.ForbidRelic=Keep(rule.ForbidRelic);
+            rule.RequireCard=Keep(rule.RequireCard);
+            rule.RequireCharacter=Keep(rule.RequireCharacter);
+            foreach(var choice in i.Pages.SelectMany(page=>page.Choices))
+            {
+                choice.NeedRelic=Keep(choice.NeedRelic);
+                choice.ForbidRelic=Keep(choice.ForbidRelic);
+                choice.NeedCard=Keep(choice.NeedCard);
+                choice.NeedCharacter=Keep(choice.NeedCharacter);
+                choice.Effects.RemoveAll(e=>Missing(e.Ref));
+            }
+        }
+    }
+
+    static List<string> StarterDeck()=>[..Enumerable.Repeat("StrikeIronclad",5),..Enumerable.Repeat("DefendIronclad",4),"Bash"];
+
     public static bool Apply(Project p,GameDecompiler game)
     {
         ProjectStore.Check(p);
@@ -188,7 +238,7 @@ static class ProjectCompletion
                 if(!GameDecompiler.Playable.Contains(item.TemplateCharacter))throw new ArgumentException("角色模板无效："+item.TemplateCharacter);
                 if(item.StartingDeck.Count==0)
                 {
-                    item.StartingDeck=[..Enumerable.Repeat("StrikeIronclad",5),..Enumerable.Repeat("DefendIronclad",4),"Bash"];
+                    item.StartingDeck=StarterDeck();
                     changed=true;
                 }
                 // Selection screen indexes StartingRelics[0] even when locked.

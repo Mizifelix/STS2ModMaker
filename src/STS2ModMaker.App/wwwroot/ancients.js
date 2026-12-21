@@ -60,26 +60,31 @@ window.ancientHall=(()=>{
   }else o.cards=o.cards.map(c=>find('card',c.id)||c);
  }
  function seal(o){
-  if(o.png)return `<div class="ah-seal ah-png"><img alt="${H(o.zh)}图标" draggable="false" src="data:image/png;base64,${H(o.png)}"></div>`;
+  if(o.png)return `<div class="ah-seal ah-png"><img data-fit-item="${H(o.id)}" alt="${H(o.zh)}图标" draggable="false" src="data:image/png;base64,${H(o.png)}"></div>`;
   const art=notes.get(o.preset)?.art;
   return `<div class="ah-seal">${art?`<svg viewBox="0 0 32 32" aria-hidden="true" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="${art}"/></svg>`:icon('relic')}</div>`
  }
  function gift(o,trial,info){
-  const title=o.installed?'已加入 · 当前工程':info?info.when:'内置设计';
+  const title=o.installed?'已加入 · 当前工程':'内置模板 · 未加入';
+  const entry=o.installed?find('relic',o.id):{kind:'template',id:o.id,zh:o.zh};
+  const n=o.installed?p.items.indexOf(entry):itemKey(entry);
   const cards=o.cards.map(c=>`<div class="ah-extra">${c.png?thumbnail(c):icon('card')}<div>
     ${find('card',c.id)?jump(c.id,'card',cardText(c)):`<b>${H(cardText(c))}</b>`}
     <p>${H(c.desc)}</p></div></div>`).join('');
-  return `<article data-hall-option="${H(o.id)}" data-ready="${o.ready}" data-installed="${o.installed}">
+  return `<article data-hall-option="${H(o.id)}" data-ready="${o.ready}" data-installed="${o.installed}" ${trial?'':'data-index="'+H(n)+'"'}>
+   ${trial?'':pickBox(entry,n)}
    <div class="ah-top">${seal(o)}<div><h3>${H(o.zh||o.id)}</h3><span>${title}</span></div>
    <span class="ah-state">${o.ready?'机制可用':'待实现'}</span></div>
-   <div class="ah-gain">${showNumbers(info?info.gain:o.desc)}</div>
+   <div class="ah-gain">${showNumbers(info?info.when+' · '+info.gain:o.desc)}</div>
    ${info?.cost?`<p class="ah-cost">${showNumbers(info.cost)}</p>`:''}
    ${cards}
    <div class="ah-bottom">
+    ${trial?'':o.installed?deleteButton(entry,n):
+      `<button type="button" class="quickDelete" data-hall-hide="${H(o.id)}" title="从本工程移除内置模板 · Ctrl+Z 撤销" aria-label="移除内置模板 ${H(o.zh)}">${icon('del')}</button>`}
     ${info?`<details><summary>设计原文</summary><p>${H(o.desc)}</p></details>`:''}
     <button type="button" data-hall-desk="${H(o.id)}" title="图库与粘贴 · 未加入的遗物和关联卡将一并加入工程">图库</button>
     <button type="button" data-hall-icon="${H(o.id)}" title="${o.installed?'选择 PNG 或拖到本卡，保留其他字段':'换图时将遗物及关联卡加入工程，尚不保存'}">${icon('image')}换图标</button>
-    ${o.installed?`<button type="button" data-hall-rename="${H(o.id)}" title="只改显示名，保留脚本和存档 ID">改名</button><button type="button" data-hall-ask="${H(o.id)}" title="在任务栏预填这件遗物，不自动发送">${icon('spark')}聊天改</button>${jump(o.id,'relic','改效果')}`:
+    ${o.installed?`<button type="button" data-hall-rename="${H(o.id)}" title="只改显示名，保留脚本和存档 ID">改名</button><button type="button" data-hall-ask="${H(o.id)}" title="在 AI 助手中预填这件遗物，不自动发送">${icon('spark')}聊天改</button>${jump(o.id,'relic','改效果')}`:
       `<button type="button" data-hall-add="${H(o.id)}" title="加入当前工作台并编辑，保存前不写入磁盘">${o.ready?'加入并编辑':'加入草稿'} ＋</button>`}
    </div>
    ${trial?`<button type="button" data-hall-pick="${H(o.id)}" aria-pressed="false">选择${H(o.zh)}</button>`:''}
@@ -97,13 +102,16 @@ window.ancientHall=(()=>{
  }
  let projectId='',chapter=1,requestedAct=0;
  function openAct(n){requestedAct=+n}
- async function render(){
+ async function render(keepView=false){
+  const y=keepView?$('#ancientHall')?.scrollTop:0;
+  let query=keepView&&$('#hallSearch')?$('#hallSearch').value:'';
   chapter=requestedAct||(projectId===p.id?chapter:1);
+  const keepBox=keepView&&projectId===p.id&&$('#ancientStudio')?.dataset.pane==='Box'&&+$('#ancientStudio').dataset.act===chapter;
   requestedAct=0;projectId=p.id;
   main.innerHTML='<section id="ancientHall" aria-label="先古殿堂"><div class="ah-message" role="status">正在读取三章设计…</div></section>';
   const host=main.firstElementChild;
   let catalog;
-  try{catalog=await api('ancientCatalog',{project:p})}
+  try{catalog=await api('ancientCatalog',previewInput())}
   catch(e){
    if(!host.isConnected)return;
    host.innerHTML=`<div class="ah-message" role="alert">读取先古设计失败：${H(e.message)} <button type="button">重新读取</button></div>`;
@@ -114,7 +122,7 @@ window.ancientHall=(()=>{
   const {acts,text,originals}=catalog,all=acts.flatMap(a=>a.options);
   const designs=new Set(text.split(/\r?\n/));
   const infoFor=o=>!o.installed&&designs.has(o.zh+'：'+o.desc)?notes.get(o.zh):null;
-  let current=acts.find(a=>a.act===chapter),picks=[],query='',original=originals[0],native=false,updating=false;
+  let current=acts.find(a=>a.act===chapter),picks=[],original=originals[0],native=false,updating=false;
   all.forEach(syncOption);
   host.innerHTML=`<div class="ah-wrap">
    <div class="ah-hero">${skyline}${crest}
@@ -123,7 +131,8 @@ window.ancientHall=(()=>{
      <button type="button" id="hallDesigns">自制三章</button><button type="button" id="hallOriginals">原版先古</button>
     </div>
     <button type="button" id="hallPreview" title="将未加入的内置清单填入先古预览草稿，不自动发送">${icon('event')}导入清单</button>
-    <button type="button" id="hallPlay" title="从当前工程打包全部先古并通过 Steam 启动验证">${icon('play')}替换并验证 · Steam</button>
+    <button type="button" id="hallPlay" title="保存、编译并替换当前工程的完整模组">⚡ 极速编译替换</button>
+    <button type="button" id="hallLaunch" title="通过 Steam 启动游戏">${icon('play')}启动游戏</button>
     <button type="button" id="hallCheck" title="检查先古模组是否生效">检查生效</button>
    </div>
    <div class="ah-acts" role="group" aria-label="选择章节">${acts.map(({act,options})=>`
@@ -172,19 +181,22 @@ window.ancientHall=(()=>{
     return words.every(w=>keywords.includes(w))
    });
    body.querySelector('#hallGrid').innerHTML=rows.length?rows.map(o=>gift(o,false,infoFor(o))).join(''):
-    '<div class="ah-message">本章没有匹配的设计。<button type="button" id="hallClear">清空搜索</button></div>'
+    (query?'<div class="ah-message">本章没有匹配的设计。<button type="button" id="hallClear">清空搜索</button></div>':
+      '<div class="ah-message">本章暂无奖励。可恢复已移除的内置项，或请 AI 助手设计新奖励。</div>');
+   reflectBatch();mountThumbs()
   }
   function show(){
    host.querySelector('#hallOriginals').setAttribute('aria-pressed',String(native));
    host.querySelector('#hallDesigns').setAttribute('aria-pressed',String(!native));
    host.querySelector('#hallPreview').hidden=native;
    host.querySelector('#hallPlay').hidden=native;
+   host.querySelector('#hallLaunch').hidden=native;
    host.querySelector('#hallCheck').hidden=native;
    host.querySelector('.ah-acts').hidden=native;
    host.querySelector('#hallStudio').hidden=native;
    if(native){live.chapter(0);return showNative()}
    all.forEach(syncOption);
-   window.ancientStudio.render(host.querySelector('#hallStudio'),current.act,current.options);
+   window.ancientStudio.render(host.querySelector('#hallStudio'),current.act,keepBox);
    live.chapter(current.act);
    const {options}=current,available=activeCount(options);
    if(picks.length){
@@ -192,9 +204,11 @@ window.ancientHall=(()=>{
       <button type="button" id="hallBack">返回全览</button><button type="button" id="hallRedraw">${icon('refresh')}重抽</button></div>
       <div id="hallOutcome" aria-live="polite"></div>
       <div class="ah-grid" id="hallTrial">${picks.map(o=>gift(o,true,infoFor(o))).join('')}</div>`;
+    mountThumbs();
    }else{
     body.innerHTML=`<div class="ah-bar"><div class="ah-summary"><h2>奖励一览</h2>
      <span id="hallSummary"></span></div>
+     ${current.hidden.length?`<button type="button" id="hallRestore">恢复已移除内置项 (${current.hidden.length})</button>`:''}
      <label class="ah-filter">${icon('search')}<input type="search" id="hallSearch" placeholder="搜索本章名称或效果" aria-label="搜索本章名称或效果" value="${H(query)}"></label>
      <button type="button" id="hallDraw" ${available<3?'disabled title="可用奖励不足 3 件"':'title="从本章可用奖励中抽取，不写入工程"'}>${icon('card')}试抽三选一</button>
      </div><p class="ah-guide">「改名」和「换图标」只改外观，不重建机制和存档 ID。可拖入 PNG。未加入的遗物会连同关联卡一起加入，按 Ctrl+S 保存。</p>
@@ -218,6 +232,7 @@ window.ancientHall=(()=>{
     <p>${info?H(info.when)+'：'+showNumbers(info.gain+info.cost):showNumbers(o.desc)}</p>
     ${o.cards.length?`<p>附带卡牌：${o.cards.map(c=>H(cardText(c))).join('、')}</p>`:''}
    </div>`;
+   mountThumbs();
    if(scroll)body.querySelector('#hallResult').scrollIntoView({block:'nearest'})
   }
   function repaint(id){
@@ -230,22 +245,11 @@ window.ancientHall=(()=>{
    const fragment=document.createElement('template');
    fragment.innerHTML=gift(o,picks.length>0,infoFor(o));
    const next=fragment.content.firstElementChild;
-   tile.replaceWith(next);
+   tile.replaceWith(next);mountThumbs();
    if(chosen)choose(id,false);
    host.scrollTop+=next.getBoundingClientRect().top-y
   }
-  function draft(message,mode){
-   $('#taskOpen').click();
-   const input=$('#taskPrompt'),select=$('#taskMode');
-   if(input.value.trim()||$('#taskSelected').checked||$('#taskDelete').checked||!$('#taskReference').hidden)
-    return say('已保留当前任务和草稿。请先切到空白任务再预填。');
-   select.value=mode;
-   select.dispatchEvent(new Event('change',{bubbles:true}));
-   input.value=message;
-   input.dispatchEvent(new Event('input',{bubbles:true}));
-   input.focus();
-   say('已填入任务草稿，请补充要求并确认后再发送。')
-  }
+  function draft(message,mode){return taskDesk.prefill(message,mode)}
   async function readIcon(file){
    if(file.size>24*1024*1024||!(file.type==='image/png'||(!file.type&&/\.png$/i.test(file.name))))
     throw Error('请选择 1 张不超过 24 MB 的 PNG 图标。');
@@ -275,8 +279,11 @@ window.ancientHall=(()=>{
      throw Error('工程中已有同名 ID「'+x.id+'」，未覆盖。')
     });
     const relic=existing||items[0];
-    if(file)relic.png=png;
-    if(added.length)p.items.push(...added);
+    if(file){relic.png=png;relic.artFit=autoFit.standard()}
+    if(added.length){
+     p.items.push(...added);
+     if(batch.delete('template:'+id))batch.add(itemKey(relic))
+    }
     dirty=true;buildResult=null;
     live.select(relic.id,'图标已更新');
     if(!file){
@@ -344,6 +351,11 @@ window.ancientHall=(()=>{
     if(!field.validity.valid)say('无效名称，保留最后一次有效输入。',true);
     else if(item.zh!==before)say('已改为「'+item.zh+'」，机制和 ID 不变。Ctrl+S 保存。');
     if(item.zh!==before){
+     // Renaming the replacement must not resurrect the previous built-in.
+     marquee.rememberName(item,before);
+     if(db.ancientTemplates.some(t=>t.id!==id&&t.id[7]===id[7]&&(t.zh===item.zh||t.zh===before))){
+      shell();render(true);return
+     }
      syncOption(all.find(o=>o.id===id));
      const icon=tile.querySelector('.ah-png img'),pick=tile.querySelector('[data-hall-pick]');
      if(icon)icon.alt=item.zh+'图标';
@@ -358,6 +370,8 @@ window.ancientHall=(()=>{
    const b=e.target.closest('button');
    if(!b||b.closest('#hallStudio'))return;
    const {hallAct,hallPick,hallJump,hallOriginal,hallIcon,hallAsk,hallAdd,kind}=b.dataset;
+   if(b.dataset.hallHide)return marquee.remove([{kind:'template',id:b.dataset.hallHide}]);
+   if(b.id==='hallRestore')return marquee.restoreTemplates(current.hidden);
    if(b.dataset.hallRename)return rename(b.dataset.hallRename);
    if(b.dataset.hallDesk){
     const id=b.dataset.hallDesk;
@@ -378,16 +392,17 @@ window.ancientHall=(()=>{
    if(hallPick)return choose(hallPick);
    if(hallAdd)return addOrChange(hallAdd);
    if(b.id==='hallCheck')return window.workbench.verify();
+   if(b.id==='hallLaunch')return launchGame().catch(report);
    if(b.id==='hallPlay'){
     if(updating)return say('正在载入图标，请稍后再试。');
-    return live.deploy()
+    return quickReplace()
    }
    if(b.id==='hallPreview'){
     const sheet=acts.map(a=>{
      const lines=a.options.filter(o=>!find('relic',o.id)).map(o=>o.zh+'：'+o.desc);
      return lines.length?[actName(a.act)+'：',...lines].join('\n'):''
     }).filter(Boolean).join('\n\n');
-    if(!sheet)return say('三章清单已全部加入当前工程。');
+    if(!sheet)return say('三章没有可导入的内置项。');
     return draft(sheet,'ancient')
    }
    if(b.id==='hallOriginals'||b.id==='hallDesigns')native=b.id==='hallOriginals';
@@ -401,6 +416,7 @@ window.ancientHall=(()=>{
    host.scrollTop=0
   };
   show();
+  if(y)host.scrollTop=y;
   host.dataset.ready='true'
  }
  return {render,openAct,get act(){return chapter}}

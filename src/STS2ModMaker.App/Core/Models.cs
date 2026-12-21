@@ -1,8 +1,22 @@
 using System.Text.Json.Serialization;
 namespace Maker.Core;
 
+sealed record ArtFit(string Mode="cover",string Focus="center",double Scale=100,double X=0,double Y=0)
+{
+    public static void Check(ArtFit? fit)
+    {
+        if(fit is not {Mode:"cover" or "contain",Focus:"center" or "top" or "bottom",
+            Scale:>=25 and <=300,X:>=-100 and <=100,Y:>=-100 and <=100})
+            throw new ArgumentException("画幅设置无效：缩放范围 25–300%，横纵偏移范围 ±100%。");
+    }
+}
+
 sealed class AncientScene
 {
+    public ArtFit BackgroundFit { get; set; } = new();
+    public ArtFit PortraitFit { get; set; } = new();
+    public ArtFit AvatarFit { get; set; } = new();
+    public ArtFit DialogueBoxFit { get; set; } = new();
     public int Act { get; set; }
     public string Name { get; set; } = "";
     public string Background { get; set; } = "";
@@ -15,6 +29,23 @@ sealed class AncientScene
     public string BoxColor { get; set; } = "#264653";
     public string TextColor { get; set; } = "#FFFFFF";
     public int BoxOpacity { get; set; } = 100;
+    // Displacement is relative to the stage, not the dialogue texture's crop.
+    public double BoxX { get; set; }
+    public double BoxY { get; set; }
+    public double BoxScale { get; set; } = 100;
+    public int BoxWidth { get; set; } = 680;
+    public int BoxHeight { get; set; } = 76;
+    public int TextPadX { get; set; } = 26;
+    public int TextPadY { get; set; } = 14;
+    public int FontSize { get; set; } = 24;
+    public int AvatarSize { get; set; } = 76;
+    public int AvatarGap { get; set; } = 12;
+    public double AvatarX { get; set; }
+    public double AvatarY { get; set; }
+    public bool ShowTitle { get; set; } = true;
+    public double TitleX { get; set; }
+    public double TitleY { get; set; }
+    public double TitleScale { get; set; } = 100;
     public string Dialogue { get; set; } = "";
     public string Farewell { get; set; } = "";
     public string Voice { get; set; } = "";
@@ -45,6 +76,7 @@ sealed class SceneKey
 
 sealed class Project
 {
+    public List<string> HiddenAncientTemplates { get; set; } = [];
     public List<AncientScene> AncientScenes { get; set; } = [];
     public string Id { get; set; } = "NewMod";
     public string Name { get; set; } = "未命名模组";
@@ -106,6 +138,7 @@ sealed class Item : Logic
     public string Art { get; set; } = "";
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public CharacterMotion? Motion { get; set; }
+    public ArtFit ArtFit { get; set; } = new();
     public string Png { get; set; } = "";
     // The desktop format has one PNG field. Normalize the earlier kind-specific spellings on import.
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]

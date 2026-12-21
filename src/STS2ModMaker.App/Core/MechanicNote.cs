@@ -25,9 +25,9 @@ static class MechanicNote
         return entry+(effects==""?"":" · "+effects)+(i.Desc==""?"":"；说明："+i.Desc);
     }
 
-    internal static string Report(Project before,Project after,string request,string reply,bool compiled)
+    internal static string Report(Project before,Project after,string request,string reply,bool compiled,StudioEdit[]? edits=null)
     {
-        var changes=StudioPatch.Diff(before,after);
+        var changes=edits??StudioPatch.Diff(before,after);
         var rows=new List<string>();
         foreach(var item in after.Items.Where(i=>i.Kind is "relic" or "card" or "event" or "potion"))
         {

@@ -1,107 +1,16 @@
-/* The task list and log share the upper row. Writing always uses the whole desk. */
-#assistant.taskView{
- --composer-height:136px;--paper:#0c131e;--brass:#f1c879;--jade:#73d9c4;
- background:#141f30;border-color:#42536a;transition:none
-}
-#assistant.taskView:not(.mini)[data-expanded=false]{height:calc(var(--composer-height) + 111px)}
-#assistant.taskView:not(.mini)[data-expanded=true]{height:clamp(min(70vh,calc(var(--composer-height) + 268px)),var(--dock-height),70vh)}
-#assistant.taskView[data-expanded=false] #aiGrip,
-#assistant.taskView[data-expanded=false] .taskBody,
-#assistant.taskView.mini #taskComposer{display:none}
-#taskDesk .taskBar{
- flex:0 0 42px;padding:0 var(--edge);gap:8px;
- background:linear-gradient(100deg,#182538,#111b29);border-color:#314256
-}
-#taskDesk .taskBar button{height:30px}
-#taskBrand,#taskBrand svg,#taskDesk #taskFold{color:var(--brass)}
-#taskDesk #taskNew,#taskDesk #taskLanes [aria-pressed=true]{
- border-color:#487970;color:#b3f6e8;background:#1b393e
-}
-#taskDesk #taskNew:hover,#taskDesk #taskLanes button:hover{border-color:var(--jade);color:#e8fcf8}
-#taskDesk #taskModel{color:#b1c2d5}
-#taskDesk #taskCount{color:var(--jade);overflow:hidden;text-overflow:ellipsis}
-#taskDesk .taskBody{grid-template-rows:minmax(0,1fr)}
-#taskDesk #taskList{background:#101b29;border-color:#314256}
-#taskDesk #taskList [aria-pressed=true]{background:#1c343e;border-color:#385b61}
-#taskDesk #taskLanes{gap:8px;padding:7px 12px 0}
-#taskDesk #taskFlow{padding-block:10px}
-#taskDesk #taskFlow h3{color:#f3dec0}
-#assistant.taskView.mini .taskBar{flex:1}
-#assistant.taskView.mini #taskFold{color:var(--paper);border-color:var(--brass);background:var(--brass)}
-
-#assistant.taskView #taskComposer{
- flex:none;display:flex;flex-direction:column;min-height:0;height:auto;
- padding:0 var(--edge) 10px;border:none;background:linear-gradient(180deg,#142031,#101a28)
-}
-#composerGrip{flex:0 0 14px;display:grid;place-items:center;cursor:ns-resize;touch-action:none;outline:none}
-#composerGrip:before{content:"";width:68px;height:3px;border-radius:4px;background:#51637a;transition:width .15s,background .15s}
-#composerGrip:is(:hover,:focus-visible,:active):before{background:var(--jade);width:96px}
-#assistant.taskView #taskComposer .taskInput{flex:0 0 var(--composer-height);min-height:0}
-#assistant.taskView #taskPrompt{
- width:100%;height:100%;min-height:0;margin:0;padding:9px 15px;
- line-height:23px;font-size:15px;color:#eef2f8;caret-color:var(--jade);
- border:1px solid #405169;border-bottom:0;border-radius:11px 11px 0 0;
- background:var(--paper);box-shadow:none;overflow:auto;overflow-wrap:anywhere
-}
-#taskComposer .taskOptions{
- flex:0 0 44px;margin:0;padding:5px 7px 6px;gap:12px;min-width:0;
- border:1px solid #405169;border-radius:0 0 11px 11px;border-top:1px solid #223044;
- background:#101b29;color:#c0cede
-}
-#assistant.taskView #taskPrompt:focus,
-#taskComposer:has(#taskPrompt:focus) .taskOptions{border-color:#579b91}
-#taskComposer:has(#taskPrompt:focus) .taskOptions{border-top-color:#2b424b}
-#taskComposer #taskMode{
- width:112px;height:32px;font-size:13px;letter-spacing:.4px;
- color:var(--brass);border-color:#64523a;background:#2d2925
-}
-#taskComposer #taskMode:focus{border-color:var(--brass);box-shadow:none}
-#taskComposer #taskContext{color:var(--jade);font-size:13px;min-width:0}
-#taskComposer input[type=checkbox]{accent-color:var(--jade)}
-#taskComposer #taskDelete{accent-color:#ffa881}
-#taskComposer #taskNote{font-size:12px;color:#9fafc3}
-#taskComposer .composerKeys{flex:none;color:#aebfd4;border-left:1px solid #324156;padding-left:12px}
-#taskComposer #composerFull{flex:none;margin-left:auto;background:transparent;color:#c7dbef}
-#taskComposer #composerFull:hover{background:#1e3245;color:white}
-#composerFull svg{width:15px;height:15px}
-#taskComposer #taskSend{
- height:32px;min-height:0;min-width:92px;padding:4px 15px;
- background:linear-gradient(105deg,#f8d998,var(--brass));border-color:#ffdfa6;color:#281f13
-}
-#taskComposer #taskSend:hover:not(:disabled){background:#ffe1a4;color:#171008}
-#taskDesk button:focus-visible{outline-color:var(--jade)}
-
-/* Focus mode keeps all four drafts reachable without cloning the textarea. */
-#assistant.taskView.composerWriting:not(.mini)[data-expanded]{
- position:fixed;inset:0;grid-area:auto;height:100vh;z-index:15;border:none;
- padding:clamp(12px,3vh,36px) clamp(0px,3vw,64px)
-}
-body:has(#assistant.taskView.composerWriting) :is(header,aside,main,footer){visibility:hidden}
-#assistant.taskView.composerWriting :is(#aiGrip,.taskBar,#taskList,#taskFlow,#composerGrip){display:none}
-#assistant.taskView.composerWriting .taskBody{display:flex;flex:none}
-#assistant.taskView.composerWriting #taskLanes{display:grid;padding:0 var(--edge) 14px}
-#assistant.taskView.composerWriting #taskComposer{flex:1;background:none}
-#assistant.taskView.composerWriting #taskComposer .taskInput{flex:1}
-#assistant.taskView.composerWriting #taskPrompt{font-size:17px;line-height:1.85;padding:20px 24px}
-
-@container dock (width < 1190px){
- #taskDesk .taskBar,#taskComposer .taskOptions{gap:7px}
- #taskComposer .composerKeys{display:none}
-}
-@container dock (width < 990px){
- #taskDesk #taskModel{max-width:100px}
- #taskComposer #taskNote{display:none}
- #taskComposer #taskContext{max-width:24%}
- #taskComposer #taskMode{width:100px}
-}
-@container dock (width < 850px){
- #taskDesk .taskBar{padding-inline:8px;gap:4px}
- #taskDesk .taskBar button{padding-inline:5px}
- #taskDesk #taskModel{max-width:72px}
- #taskComposer #taskSend{min-width:62px;padding-inline:9px}
- #taskComposer #composerFull svg{display:none}
-}
-@container dock (height < 360px){
- #taskDesk #taskFlow{padding-block:5px}
- #taskDesk #taskLanes{padding-top:4px}
-}
+#taskComposer{position:relative;margin:2px 0 13px;flex:none;border-radius:15px;background:#101823;border:1px solid #405068;box-shadow:0 3px 12px #0001}
+#taskComposer:focus-within{border-color:#9380c1;box-shadow:0 0 0 2px #9274de16}
+#composerGrip{position:absolute;top:-6px;left:29%;width:42%;height:13px;cursor:ns-resize;touch-action:none;display:grid;place-items:center}
+#composerGrip:after{content:'';width:44px;height:3px;border-radius:2px;background:#53637c}
+#composerGrip:is(:hover,:focus):after{background:var(--violet)}
+body.dragDock,body.dragDock *{cursor:ns-resize!important;user-select:none!important}
+#taskPrompt{display:block;width:100%;height:var(--composer-height,136px);padding:14px 17px 7px;font-size:15px;line-height:1.65;
+ background:none;border:none;box-shadow:none;resize:none}
+.sendRail{justify-content:space-between;padding:2px 10px 9px 16px}
+#taskSend{font-size:14px;padding:7px 21px;border-radius:10px}
+#taskSend.stop{background:#532d36;border-color:#ab6068;color:#ffc7bf}
+#assistant.composerWriting{position:fixed;inset:0;z-index:80;grid-area:auto}
+#assistant.composerWriting #taskDesk{height:100%;max-height:none}
+#assistant.composerWriting #taskFlow,#assistant.composerWriting #composerGrip{display:none}
+#assistant.composerWriting #taskComposer{flex:1;display:flex;flex-direction:column;min-height:0}
+#assistant.composerWriting #taskPrompt{flex:1}

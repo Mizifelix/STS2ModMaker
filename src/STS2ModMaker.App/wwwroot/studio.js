@@ -32,7 +32,7 @@ function conditionSummary(entry,scope=''){
  return `<div class="outcomes">${pre?'<p><b>触发前</b>'+H(pre)+'</p>':''}${post?'<p><b>触发后</b>'+H(post)+'</p>':''}${btn('guide',scope+'调整判定','spark','ghost thin')}</div>`
 }
 function askForRule(){
- const draft=$('#assistant').classList.contains('taskView')?$('#taskPrompt'):$('#aiPrompt');
+ const draft=$('#taskPrompt');
  document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}));
  scopeMode='active';window.workshopAI.sync();
  if(!draft.value)draft.value='请调整「'+current().zh+'」的'+(page==='event'?'出现条件和选项分支：':'触发条件和效果：');

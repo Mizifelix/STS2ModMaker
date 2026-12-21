@@ -22,6 +22,7 @@ sealed class OfflineCodex : ICodexClient
     }
     public static int Probe(string[] args)
     {
+        if(args is [_,var scenario,var key] && Guid.TryParseExact(key,"N",out var run))return CliProcessTests.Probe(scenario,run);
         // Exercise the real child-process UTF-8, JSONL, -o and cancellation paths without a login.
         if(args.Length<9 || args[^1]!="-"||args[^3]!="-o"||!args.Contains("read-only")||!args.Contains("--skip-git-repo-check")||
             !args.Contains("--output-schema")||!args.Contains("--json")||!args.Contains("--ephemeral"))return 20;
@@ -31,7 +32,7 @@ sealed class OfflineCodex : ICodexClient
         Console.OpenStandardInput().CopyTo(buffer);
         var prompt=new UTF8Encoding(false,true).GetString(buffer.ToArray());
         if(prompt.StartsWith('\uFEFF')||prompt.Contains("iVBORw0KGgo")||prompt.Contains("customArtBase64")||
-            !prompt.Contains("禁止启动任何 shell")||!prompt.Contains("StrengthPower")||prompt.Contains("ilspycmd.cmd")||
+            !prompt.Contains("\"catalog\":")||!prompt.Contains("StrengthPower")||prompt.Contains("ilspycmd.cmd")||
             !args.Contains("shell_tool")||!args.Contains("unified_exec"))return 22;
         using var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true};
         output.WriteLine(JsonSerializer.Serialize(new{type="thread.started",thread_id=Guid.NewGuid()}));
@@ -46,7 +47,7 @@ sealed class OfflineCodex : ICodexClient
             if(repairing)
             {
                 if(!prompt.Contains("GainEnergyWrong") || !prompt.Contains("PlayerCmd: public static Task GainEnergy(") ||
-                    prompt.Contains("Chime") || prompt.Contains("Lantern") || !args.Contains("model_reasoning_effort=\"medium\""))return 32;
+                    !prompt.Contains("Chime") || !prompt.Contains("Lantern") || !args.Contains("model_reasoning_effort=\"medium\""))return 32;
             }
             else if(!prompt.Contains("自由判断")||!prompt.Contains("ShouldGlowGoldInternal")||!prompt.Contains("WasTargetKilled")||
                     !prompt.Contains("\"id\":\"Chime\"")||!prompt.Contains("\"id\":\"Beacon\"")||!prompt.Contains("\"effects\":[")||

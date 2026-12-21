@@ -64,8 +64,6 @@
  display:block;-webkit-line-clamp:unset;max-width:100%;min-width:0;text-wrap:pretty;overflow:hidden;
  -webkit-text-stroke:.03em #0002
 }
-#ancientStudio .as-balloon{max-width:100%;overflow-wrap:anywhere}
-#ancientStudio .as-banner{padding:2% 5%;pointer-events:none}
 #ancientStudio .imFull{
  display:block;max-width:100%;width:100%;white-space:pre-wrap;overflow-wrap:anywhere;
  font-size:14px;line-height:1.65;color:#d2e1f5;text-align:left

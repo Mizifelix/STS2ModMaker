@@ -30,6 +30,12 @@ static partial class AncientPlay
         var result=Create();
         var relics=source.Items.Where(i=>i.Kind=="relic" &&
             System.Text.RegularExpressions.Regex.IsMatch(i.Id,@"^Ancient[123]_")).ToArray();
+        // Start only with what the hall actually offers. An installed design supplies its own
+        // related cards; a hidden/replaced preset must never resurrect a default card or hook.
+        var visible=GameDecompiler.VisibleTemplates(source).Select(t=>t.Id).ToHashSet();
+        result.Items.RemoveAll(i=>i.Kind=="relic"?!visible.Contains(i.Id):
+            !visible.Any(id=>i.Id.StartsWith(id+"_",StringComparison.Ordinal)));
+        result.HiddenAncientTemplates=[..source.HiddenAncientTemplates];
         var ids=result.Items.Where(i=>i.Kind=="relic").Concat(relics).Select(i=>i.Id).Distinct().ToArray();
         string Bind(string s)=>s.Replace(source.Id+"_Ancient",Bundle+"_Ancient",StringComparison.Ordinal)
             .Replace("Mod_"+source.Id+".","Mod_"+Bundle+".",StringComparison.Ordinal);
@@ -92,7 +98,7 @@ static partial class AncientPlay
     }
     static string Snapshot(Project project)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
         System.Text.Encoding.UTF8.GetBytes(Encode(project))));
-    internal static Receipt Capture(Project project,BuildResult build)=>new(Snapshot(project),Hash(Dll),[..build.Files]);
+    internal static Receipt Capture(Project project,BuildResult build)=>new(build.ProjectSnapshot??Snapshot(project),Hash(Dll),[..build.Files]);
 
     internal static string Inspect(Project project,Receipt receipt,string folder,string log,DateTime? started)
     {
@@ -127,8 +133,22 @@ static partial class AncientPlay
 
     public static string Verify(Project source)
     {
+        string id=Id(source.Id);
+        string quick=Cache("quick-"+id+".json");
+        if(File.Exists(quick))
+        {
+            var record=Decode<Receipt>(File.ReadAllText(quick));
+            if(record.Snapshot!=Snapshot(source)||record.Runtime!=Hash(Dll))return "工程或游戏版本已变化，请重新极速编译替换。";
+            foreach(var ext in new[]{".dll",".json",".pck"})
+            {
+                string file=Path.Combine(Game,"mods",id,id+ext);
+                if(!File.Exists(file)||Hash(file)!=record.Files.Single(f=>f.Name==id+ext).Sha256)
+                    return id+ext+" 缺失或已变化，请重新极速编译替换。";
+            }
+            return "当前工程与 mods/"+id+" 的 DLL、清单和资源包一致 · 尚未核实游戏内加载";
+        }
         string path=Cache("ancient-install.json");
-        if(!File.Exists(path))return "还没有部署记录，请使用「替换并验证」。";
+        if(!File.Exists(path))return "还没有部署记录，请使用「极速编译替换」。";
         var receipt=Decode<Receipt>(File.ReadAllText(path));
         DateTime? started=null;
         foreach(var game in Process.GetProcessesByName("SlayTheSpire2"))

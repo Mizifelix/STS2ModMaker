@@ -8,10 +8,7 @@
 #liveSync[data-issue=true]{color:#ffd39b;background:#50382f;max-width:40vw;overflow:hidden}
 footer #status{flex:1}
 #liveBar,#liveStage{--jade:#8ce6d1;--warm:#fed796}
-#modPreflight{overflow-wrap:anywhere;line-height:1.65}
-#modPreflight textarea{max-height:22vh;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
-#modConflicts{color:#ffcec5;border-color:#975955}
-#modPreflight label:has(#modPause){color:#ffdc9c;cursor:pointer}
+.lvProgress [data-live=retryReplace]{color:var(--warm);background:#382f26;border-color:#94774c}
 #liveStage{
  flex:none;display:grid;grid-template-columns:minmax(220px,38%) minmax(0,1fr);
  background:linear-gradient(110deg,#131b2c,#172b3c 52%,#142031);

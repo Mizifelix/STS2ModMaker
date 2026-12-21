@@ -1,72 +1,96 @@
-#taskOpen{width:100%;margin:3px 0 0;gap:7px;padding:9px 3px;color:#e1d5fe;font-size:13px;font-weight:600;border-color:#514269;background:linear-gradient(110deg,#332846,#202537)}
-#taskOpen[aria-pressed=true],#taskOpen:hover{background:#3a3051;border-color:#9a7fbf;color:#fff}
-#taskOpen svg{width:17px;height:17px;color:#c0a3ff}
-#assistant:not(.taskView)>#taskDesk,#assistant.taskView>:not(#taskDesk,#aiGrip){display:none!important}
-#assistant.taskView{height:clamp(180px,var(--dock-height),70vh);background:linear-gradient(108deg,#1b2031,#141b27 60%)}
-#assistant.taskView[data-expanded=true]{height:clamp(min(355px,66vh),var(--dock-height),70vh)}
-#assistant.taskView.mini{height:45px;min-height:0}
-#assistant.taskView.mini .taskBody,#assistant.taskView.mini #aiGrip,#assistant.taskView.mini [data-task=min]{display:none}
-#assistant.taskView.mini .taskBar{padding-block:6px;border:0}
-#taskDesk,.taskWork{min-width:0;min-height:0;display:flex;flex-direction:column;flex:1}
-.taskBar{padding:0 var(--edge) 7px;border-bottom:1px solid #343c50;font-size:13px}
-#taskBrand{font-size:16px;letter-spacing:.2px;color:#dfd2fa;gap:7px;margin-right:5px}
-#taskBrand svg{width:21px;height:21px;color:#bca0ff}
-#taskNew{background:#322a46;color:#e4d2ff;border-color:#5a4b77}
-#taskCount{color:#94cdc2;white-space:nowrap}
-#ancientOpen{background:#382f20;border-color:#766040;color:#f5d795}
-#taskLanes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:5px 12px 0}
-#taskLanes button{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:5px 9px;text-align:left;font-size:12px;border:1px solid #354155;border-radius:6px;background:#172031;color:#abbcd0}
-#taskLanes button[aria-pressed=true]{background:#342f50;border-color:#8d78bf;color:#eee3ff}
-#taskLanes button[data-phase=running]{box-shadow:inset 3px 0 #64cfca}
-#taskLanes button[data-phase=pending]{color:var(--gold)}
-#taskLanes button:hover{border-color:#b39fdd}
-#assistant.taskView[data-expanded=false] #taskLanes{display:none}
-#taskModel{min-width:0;max-width:250px;overflow:hidden;color:#c0b6d9;text-overflow:ellipsis;display:block}
-.taskBody{display:grid;grid-template-columns:clamp(178px,18%,255px) minmax(0,1fr);min-height:0;flex:1}
-#taskList{overflow:auto;background:#1219278c;border-right:1px solid #343b50;padding:8px}
-#taskList>button{display:block;text-align:left;width:100%;padding:8px 10px;margin-bottom:4px;border-color:transparent;background:none}
-#taskList>button:hover{background:#252e40}
-#taskList>button[aria-pressed=true]{background:#2d2a45;border-color:#554771}
-#taskList :is(strong,small){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#taskList small{margin-top:3px;font-size:11px}
-#taskList strong{font-weight:500;font-size:13px}
-#taskList [data-state=running] small,#taskFlow .running{color:#c8b3ff}
-#taskList [data-state=applied] small,#taskFlow .applied{color:var(--mint)}
-#taskList [data-state=pending] small,#taskFlow .pending{color:var(--gold)}
-#taskList [data-state=failed] small,#taskStop,#taskFlow .failed{color:#ffa39a}
-#taskFlow{flex:1;min-height:0;overflow:auto;padding:12px var(--edge);overscroll-behavior:contain}
-#taskFlow .aiMessage{margin-bottom:7px}
-#taskFlow .aiMessage .reply{max-width:calc(100% - 64px)}
-#taskFlow summary{font-size:12px;color:#bfabed;cursor:pointer}
-#taskFlow details{padding-top:5px}
-#taskFlow pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0f1620;border-radius:6px;padding:7px 10px;max-height:205px;overflow:auto;font-size:12px;margin:6px 0}
-#taskFlow .aiActions{margin-top:3px}
-#taskFlow .aiActions button{color:#d9c8fa}
-#taskFlow .aiActions .primary{color:#281e14}
-#taskFlow .ideas{display:flex;gap:9px;flex-wrap:wrap;margin:12px 0 8px}
-#taskFlow h3{color:#dfd6f7;font-size:15px;margin-bottom:3px}
-.taskComposer{padding:8px var(--edge) 11px;border-top:1px solid #343c50;background:#171e2b}
-.taskOptions{margin-bottom:7px;font-size:12px;gap:14px;min-height:28px}
-.taskOptions select{flex:none;width:106px;padding:4px 9px;background:#29273f;border-color:#514568;color:#e1d6ff;font-size:12px}
-.taskOptions label{white-space:nowrap;cursor:pointer;color:#c2cbdb;gap:6px;flex:none}
-#taskDeleteLabel:has(:checked){color:#ffbb93}
-#taskNote,#taskContext{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#taskReference{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;display:block;max-width:21%;color:var(--gold)}
-#taskContext{color:#99dacf;max-width:34%}
-#taskNote{font-size:11px;text-align:right}
-#taskPrompt{font-size:14px;line-height:21px;padding:7px 12px;min-height:57px;height:57px;resize:none;border-color:#4a4c66;background:#101622}
-#taskSend{font-size:13px;font-weight:600;min-height:42px;background:linear-gradient(116deg,#d4bbff,#b5a6f1);border-color:#d7c1ff;color:#241b35;flex:none}
-#taskSend:hover{color:#21172f;background:#e1d6ff}
-#assistant.taskView[data-expanded=false] :is(#taskList,#taskFlow){display:none}
-#assistant.taskView[data-expanded=false] .taskBody{display:flex}
-#assistant.taskView[data-expanded=false] .taskComposer{height:100%;border:0;display:flex;flex-direction:column}
-#assistant.taskView[data-expanded=false] .taskInput{flex:1}
-#assistant.taskView[data-expanded=false] #taskPrompt{height:100%}
-@container dock (width < 1200px){#taskModel{max-width:125px}.taskBar{gap:5px}.taskBar button{font-size:12px;padding-inline:6px}#taskBrand{display:none}}
-@container dock (width < 1000px){.taskOptions,.taskBar{gap:6px}#taskModel{max-width:170px}}
-@container dock (height < 340px){#assistant.taskView[data-expanded=true] .taskOptions{margin-bottom:2px}.taskComposer{padding-block:3px}}
+/* The toolbar, transcript and composer share one column. */
+#taskDesk{display:flex;flex-direction:column;min-width:0;max-height:69vh;padding-inline:var(--edge)}
+#taskBar,.sendRail,#taskProgress,.aiActions,.aiBadges,#taskFlow [data-icons]{display:flex;align-items:center;gap:7px}
+#taskBar{height:47px;flex:none;white-space:nowrap}
+#taskBrand{font-weight:600;font-size:15px;letter-spacing:.5px;color:var(--violet);margin-right:6px}
+#taskDesk button:not(.primary){padding:5px 9px;font-size:13px;gap:5px;color:#bfd0e3;border-color:transparent;background:transparent}
+#taskDesk button:not(.primary):hover,#taskBar button[aria-expanded=true]{background:#303c50;color:#fff}
+#taskBar #taskAutoDeploy{margin-left:auto;flex:none;border:1px solid var(--line)}
+#taskBar #taskAutoDeploy:after{content:'关';color:var(--muted);font-size:11px}
+#taskBar #taskAutoDeploy[aria-pressed=true]{color:var(--mint);border-color:#327560;background:#173a39}
+#taskBar #taskAutoDeploy[aria-pressed=true]:after{content:'开';color:inherit}
+#taskBar #taskModel{min-width:65px;max-width:24%;overflow:hidden;text-overflow:ellipsis;display:block;color:#e0d8fa;background:#2a293f;border-color:#46415c}
+#taskBar #taskContext,#taskBar #taskReference{max-width:15%;overflow:hidden;text-overflow:ellipsis;display:block;color:var(--mint);border-radius:20px;background:#19343b;padding:3px 10px}
+#taskBar #taskContext:disabled{opacity:.9}
+#taskBar #taskClear:hover,#taskFlow [data-turn-delete]:hover,#taskList [data-delete]:hover{background:#472933;color:#ffaaa4}
+#taskDesk .aiMenu{position:absolute;z-index:10;width:235px;max-height:min(53vh,420px);overflow:auto;
+ background:#1c2535;border:1px solid #485870;border-radius:13px;box-shadow:0 15px 48px #03060da8;padding:8px;bottom:calc(100% - 4px)}
+#assistant[data-expanded=true] .aiMenu,#assistant.composerWriting .aiMenu{bottom:auto;top:45px;max-height:min(65vh,calc(100vh - 135px))}
+#taskList{left:var(--edge);width:min(400px,70%)!important}
+#taskMenu{right:var(--edge)}
+#taskMenu label,#taskMenu button{display:flex;align-items:center;justify-content:flex-start;width:100%;gap:10px;padding:8px 10px;cursor:pointer;border-radius:7px;font-size:13px}
+#taskMenu label:hover{background:#2b3849}
+#taskMenu label:has(:checked){color:var(--mint)}
+#taskMenu label:has(#taskStrict){border-top:1px solid #344052;margin-top:4px;padding-block:12px}
+#taskList>div{display:flex;align-items:center;gap:5px}
+#taskList>small{display:block;padding:11px}
+#taskList button[data-thread]{justify-content:space-between;flex:1;padding:9px 10px}
+#taskList [data-thread] span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#taskList button[aria-pressed=true]{background:#343451;color:#e6e0ff}
+#taskList button[data-delete],#taskFlow button[data-turn-delete]{color:#9eafc8;font-size:18px;line-height:20px}
+#assistant[data-expanded=false] #taskFlow,#assistant.mini #taskComposer,#assistant.mini #taskProgress{display:none}
+#taskFlow{height:clamp(195px,35vh,490px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;min-height:74px}
+.aiWelcome{display:grid;place-content:center;text-align:center;gap:6px;height:100%;color:var(--muted);font-size:13px}
+.aiWelcome strong{color:var(--ink);font-size:17px;font-weight:500}
+#taskFlow article{max-width:1060px;margin:auto;padding:10px 12px 13px;position:relative}
+#taskFlow article+article{border-top:1px solid #30384b}
+#taskFlow p{line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+#taskFlow .question{width:fit-content;max-width:86%;margin-left:auto;margin-right:34px;background:#34304c;color:#ece9ff;border-radius:14px 14px 3px 14px;padding:8px 15px}
+#taskFlow button[data-turn-delete]{position:absolute;right:8px;top:15px}
+.aiAnswer{display:grid;grid-template-columns:25px minmax(0,1fr);gap:9px;margin-top:10px}
+.aiAnswer>b{font-size:19px;line-height:24px;color:var(--violet)}
+#taskFlow [data-state=failed] .aiAnswer p{color:#ffb4a6}
+#taskFlow details{margin-top:6px}
+#taskFlow summary{font-size:12px;color:#9aadc5}
+#taskFlow pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:#101622;font-size:12px;padding:12px;border-radius:8px}
+.aiActions,.aiBadges,#taskFlow [data-icons]{flex-wrap:wrap}
+.aiActions,.aiBadges:not(:empty),#taskFlow [data-icons]:not(:empty){margin-top:7px}
+#taskFlow .aiActions button,#taskFlow .aiBadges button{font-size:12px;padding:3px 9px}
+#taskFlow .aiBadges button{background:#19323b;color:var(--mint);border-color:#2e4f58;border-radius:14px}
+#taskFlow figure{width:74px;text-align:center;margin:0;padding:4px;background:#0e1622;border-radius:9px}
+.aiAnswer:has([data-icons] figure:only-child)>div{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:14px;align-items:center}
+.aiAnswer:has([data-icons] figure:only-child)>div>*{grid-column:2}
+#taskFlow .aiAnswer [data-icons]:has(figure:only-child){grid-column:1;grid-row:1/5;margin:0}
+#taskFlow .aiAnswer:has(figure:only-child) :is(.aiBadges,.aiActions,details){margin-top:2px}
+#taskFlow img{width:58px;height:58px;object-fit:contain}
+#taskFlow figcaption{font-size:11px;color:#cbdcea;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#taskProgress{flex:none;color:var(--mint);font-size:13px;min-height:33px;gap:12px}
+#taskPhase{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#taskElapsed{white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}
+#taskFastRetry{margin-left:auto}
+@media(max-width:1250px){
+ #taskBar{gap:2px;overflow-x:auto}
+ #taskBrand{font-size:13px}
+ #taskDesk #taskBar button{font-size:12px;flex-shrink:0;padding-inline:6px}
+ #taskBar #taskModel{max-width:18%;flex-shrink:1}
+}
 
-#taskFlow .iconPreview{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;margin:8px 0;max-height:280px;overflow:auto}
-#taskFlow .iconPreview figure{margin:0;padding:6px;background:#151b2a;border:1px solid #454762;border-radius:9px;text-align:center}
-#taskFlow .iconPreview img{width:68px;height:68px;object-fit:contain}
-#taskFlow .iconPreview figcaption{font-size:12px;overflow-wrap:anywhere;color:#e6e2fc}
+#taskBrand{display:inline-flex;align-items:center;gap:5px}
+#taskAuthority{font-size:11px;color:#81e4ca;letter-spacing:0;padding:3px 7px;background:#153039;border-radius:6px;border:1px solid #28545a}
+#taskDesk #taskAttach,#taskDesk #taskPhoto{flex:none;min-height:30px;padding:4px 9px;border-color:#374f60;background:#182735;color:#9be7d3}
+#taskHint{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#a8bad0}
+#taskDesk #taskSend{flex:none}
+#assistant.overFiles{outline:2px dashed var(--mint);outline-offset:-5px;background:#193445}
+#taskAttachments{display:flex;align-items:center;gap:9px;overflow-x:auto;padding:12px 14px 4px;scrollbar-width:thin}
+#taskAttachments figure{margin:0;display:flex;align-items:center;gap:9px;border:1px solid #40536b;background:#1c2a3c;border-radius:10px;padding:4px 5px;flex:none}
+#taskAttachments img{width:46px;height:46px;border-radius:6px;object-fit:contain;background:#111c28}
+#taskAttachments figcaption{font-size:13px;font-weight:600;color:#ecf3f9}
+#taskAttachments small{display:block;font-size:11px;font-weight:400;margin-top:2px;color:#9eb5c9}
+#taskDesk #taskAttachments button{font-size:18px;line-height:1;padding:3px 6px;align-self:flex-start}
+#taskDesk #taskAttachments button:hover{background:#563040;color:#ffc2c2}
+#assistant:not(.composerWriting):has(#taskAttachments:not([hidden])) #taskPrompt{max-height:15vh;padding-top:7px}
+#taskAttachments:not([hidden])~.sendRail #taskHint{color:#97d9ca}
+@media(max-width:1250px){
+ #taskBrand span{display:none}
+ #taskBrand{margin-right:1px}
+ #taskAuthority{padding:3px 5px}
+ #taskBar #taskContext,#taskBar #taskReference{max-width:11%}
+}
+@media(max-height:640px){
+ #taskAttachments{padding:6px 10px 2px}
+ #taskAttachments img{width:35px;height:35px}
+}
+@media(max-width:1050px){
+ #taskDesk #taskBar button{padding-inline:3px}
+ #taskDesk #taskBar #taskModel{flex-shrink:1}
+}

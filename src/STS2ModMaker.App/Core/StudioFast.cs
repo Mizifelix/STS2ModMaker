@@ -20,7 +20,7 @@ static class StudioFast
 
     public static StudioAnswer? Try(Project p,StudioTurn turn,GameDecompiler game)
     {
-        if(turn.Mode is not ("instant" or "direct" or "review") || turn.AllowDelete || turn.Reference!="")return null;
+        if(turn.Mode is not ("instant" or "direct" or "review") || turn.Reference!="")return null;
         if(turn.Selected.Length==0 && TradeEvent.TryCreate(p,turn.Text) is {} trade)
         {
             var patch=CodexContract.Apply(p,trade,game,false);

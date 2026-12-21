@@ -24,7 +24,7 @@ sealed class MainForm : Form
     public MainForm(bool smoke, EventWaitHandle wake)
     {
         this.smoke=smoke;
-        Text="尖塔工坊  ·  Codex 多任务  ·  杀戮尖塔 2 Mod 制作器";
+        Text="尖塔工坊  ·  AI 助手  ·  杀戮尖塔 2 Mod 制作器";
         Icon=Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         MinimumSize=new Size(1080,700);
         Size=new Size(1490,950); StartPosition=FormStartPosition.CenterScreen;
@@ -54,7 +54,7 @@ sealed class MainForm : Form
             var aiRoot=isolated?Cache("checks","assistant"):Local("cache");
             await using var gateway=smoke?new SmokeGateway():null;
             if(smoke)Smoke.PrepareGateway(aiRoot);
-            var assistant=new CodexAssistant(store,game,builder,aiRoot,isolated?new OfflineCodex():new CodexCli(aiRoot),stop.Token,isolated?null:Desktop);
+            var assistant=new CodexAssistant(store,game,builder,aiRoot,AiSettings.Load(aiRoot),isolated?new OfflineCodex():new CodexCli(aiRoot,game),stop.Token,isolated?null:Desktop);
             api=new(game,store,builder,assistant,isolated?null:Desktop);
             api.Start();
             if(!isolated)_=Task.Run(async ()=>{
@@ -89,15 +89,20 @@ sealed class MainForm : Form
         }
         catch(Exception) when(stop.IsCancellationRequested) { }
     }
-    async Task Web()
+    internal static string BrowserArguments()
     {
         // A restricted Windows account may not create another restricted renderer token.
         using var identity=System.Security.Principal.WindowsIdentity.GetCurrent();
         var restricted=IsTokenRestricted(identity.AccessToken);
         const string local="--disable-background-networking --no-first-run --disable-component-update";
         string mode=restricted?" --single-process --disable-gpu --disable-gpu-compositing --in-process-gpu":"";
-        var options=new CoreWebView2EnvironmentOptions(local+mode);
-        if(smoke) Smoke.Note("WebView2: create environment"+mode);
+        return local+mode;
+    }
+
+    async Task Web()
+    {
+        var options=new CoreWebView2EnvironmentOptions(BrowserArguments());
+        if(smoke) Smoke.Note("WebView2: create environment "+options.AdditionalBrowserArguments);
         var profile=smoke?Cache("checks","webview2"):Environment.GetEnvironmentVariable("STS2_VERIFY_PIDS")=="1"
             ?Cache("checks","gui-webview2"):Cache("webview2");
         var env=await CoreWebView2Environment.CreateAsync(null,profile,options).WaitAsync(TimeSpan.FromSeconds(22),stop.Token);
@@ -187,7 +192,7 @@ sealed class MainForm : Form
                       if(document.body.dataset.ready!=='ok')return [];
                       const notes=[];
                       if(dirty)notes.push('工程有未保存的更改。');
-                      if(taskDesk.hasDraft||$('#aiPrompt').value.trim())notes.push('助手中有未发送的草稿。');
+                      if(taskDesk.hasDraft)notes.push('助手中有未发送的草稿。');
                       if(modal.open&&modal.querySelector('input,textarea,select')||!$('#aiSettings').hidden)
                         notes.push('编辑窗口尚未关闭。');
                       if(busy||live.uploading||taskDesk.sending||taskDesk.committing||workshopAI.running)
@@ -263,7 +268,7 @@ sealed class MainForm : Form
         }
         if(name=="game")
         {
-            AncientPlay.LaunchSteam();
+            AncientPlay.LaunchGame();
             return "已请求 Steam 启动杀戮尖塔 2";
         }
         string target=name=="mods"?Path.Combine(Game,"mods"):Local(name,Id(p!.Id));

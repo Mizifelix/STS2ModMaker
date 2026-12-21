@@ -73,7 +73,7 @@ sealed record Material(string Kind,string Id,string Title,string Field,string Pr
 
     internal static StudioAnswer? Attach(Project p,StudioTurn turn,string[] images)
     {
-        if(images.Length==0||turn.Mode=="chat"||Regex.IsMatch(turn.Text,@"[？?]|不要|别改|保留|不换|不改"))return null;
+        if(images.Length==0||Regex.IsMatch(turn.Text,@"[？?]|不要|别改|保留|不换|不改"))return null;
         var lines=turn.Text.Split(['\n','；',';'],StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
         var edits=new List<StudioEdit>();
         var used=new HashSet<int>();

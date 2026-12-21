@@ -114,10 +114,11 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
                 :"所选模型不可用。请在模型设置中拉取并选择可访问的文字模型，核对账号权限后重试。");
     }
 
-    JsonObject Payload(CodexSettings s,string prompt,int format)
+    internal JsonObject Payload(CodexSettings s,string prompt,int format)
     {
         int? max=profile.MaxTokens;
         bool stream=profile.Stream;
+        var pictures=s.InputImages;
         if(Protocol==Gemini)
         {
             var config=new JsonObject();
@@ -125,13 +126,13 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
             if(profile.Temperature is {} t)config["temperature"]=t;
             if(max.HasValue)config["maxOutputTokens"]=max.Value;
             return new JsonObject{
-                ["contents"]=new JsonArray(new JsonObject{["role"]="user",["parts"]=s.Vision?.Content(Protocol,prompt)??new JsonArray(new JsonObject{["text"]=prompt})}),
+                ["contents"]=new JsonArray(new JsonObject{["role"]="user",["parts"]=ImageReview.Content(Protocol,prompt,pictures)}),
                 ["generationConfig"]=config
             };
         }
         var body=new JsonObject{["model"]=s.Model,["stream"]=stream};
-        if(s.Vision is {} image)body[Protocol==Responses?"input":"messages"]=new JsonArray(
-            new JsonObject{["role"]="user",["content"]=image.Content(Protocol,prompt)});
+        if(pictures.Length!=0)body[Protocol==Responses?"input":"messages"]=new JsonArray(
+            new JsonObject{["role"]="user",["content"]=ImageReview.Content(Protocol,prompt,pictures)});
         else if(Protocol==Responses)body["input"]=prompt;
         else body["messages"]=new JsonArray(new JsonObject{["role"]="user",["content"]=prompt});
         if(profile.Temperature is {} temp)body["temperature"]=temp;
@@ -293,17 +294,17 @@ sealed class HttpProvider(AiProfile profile) : ICodexClient,IIconGenerator
         }
     }
 
-    public Task<string> GeneratePng(CodexSettings settings,string prompt,Action<string> activity,CancellationToken token)
+    public Task<string> GeneratePng(CodexSettings settings,ImageBrief brief,Action<string> activity,CancellationToken token)
     {
         if(!profile.OpenAI||string.IsNullOrWhiteSpace(profile.ImageModel))
             throw new InvalidOperationException("请在通用对话或通用响应方案中填写图像模型 ID。");
         var body=new JsonObject{
-            ["model"]=profile.ImageModel,["prompt"]=prompt,["size"]="1024x1024",["n"]=1,["output_format"]="png"
+            ["model"]=profile.ImageModel,["prompt"]=brief.Prompt,["size"]=brief.Size,["n"]=1,["output_format"]="png"
         };
-        if(profile.ImageModel.StartsWith("gpt-image-1",StringComparison.Ordinal) ||
+        if(brief.Transparent && (profile.ImageModel.StartsWith("gpt-image-1",StringComparison.Ordinal) ||
             profile.ImageModel.StartsWith("gpt-image-2.5-",StringComparison.Ordinal) ||
-            profile.ImageModel.StartsWith("gpt-image-2.6-",StringComparison.Ordinal))body["background"]="transparent";
-        activity("正在通过 "+profile.Name+" 生成图标…");
+            profile.ImageModel.StartsWith("gpt-image-2.6-",StringComparison.Ordinal)))body["background"]="transparent";
+        activity("正在通过 "+profile.Name+" 生成图片…");
         return Send(async(http,ct)=>{
             using var request=Request(body,image:true);
             using var response=await http.SendAsync(request,ct);

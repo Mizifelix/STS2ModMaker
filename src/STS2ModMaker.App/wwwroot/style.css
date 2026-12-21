@@ -199,6 +199,11 @@ dialog{background:#19222f;border:1px solid #485369;color:inherit;width:min(760px
  #top button{padding-inline:10px}
  .editorSplit{gap:10px}
 }
+@media(max-width:980px){
+ header #top{padding-inline:6px;gap:3px}
+ header #top button{gap:4px;padding-inline:5px}
+ #top .sep,#top [data-act=new] svg,#top [data-act=save] svg,#top [data-act=build] svg{display:none}
+}
 @media(max-width:1160px){
  :root{--nav:151px;--edge:12px;font-size:13px}
  .brand{font-size:17px;gap:6px;padding-left:9px}

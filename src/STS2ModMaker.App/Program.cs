@@ -10,7 +10,9 @@ static class Program
     {
         if(args.FirstOrDefault()=="--codex-offline-probe")return OfflineCodex.Probe(args);
         if(args is ["--workshop-check"])return WorkshopCheck.Run();
+        if(args is ["--workshop-ui-check"])return Smoke.OfflineUi();
         if(args is ["--ancient-bundle"])return AncientPlay.Package().GetAwaiter().GetResult();
+        if(args is ["--ancient-scene-check","--offline"])return SceneCompileTests.Run().GetAwaiter().GetResult();
         if(args is ["--ancient-scene-check"])return AncientPlay.Package(true).GetAwaiter().GetResult();
         bool smoke=args.Contains("--smoke-test");
         ApplicationConfiguration.Initialize();

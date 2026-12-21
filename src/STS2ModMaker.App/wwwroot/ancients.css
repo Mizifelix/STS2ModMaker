@@ -42,6 +42,9 @@
 #ancientHall [aria-pressed=true] .ah-count{color:#efd7a4}
 #ancientHall .ah-bar,#ancientHall .ah-summary,#ancientHall .ah-top,#ancientHall .ah-bottom,#ancientHall #hallResult>div{display:flex;align-items:center;gap:12px;min-width:0}
 #ancientHall .ah-bar{padding:19px 0 14px;flex-wrap:wrap;row-gap:9px}
+#ancientHall #hallRestore{padding:5px 9px;font-size:13px;min-height:32px;color:var(--ah-mint);border-color:#315358;background:#162f36}
+#ancientHall #hallGrid .quickDelete{min-height:28px;min-width:28px}
+#ancientHall #hallGrid [data-installed=false] .ah-top h3+span{color:#dfc48a}
 #ancientHall .ah-summary{margin-right:auto;flex-wrap:wrap;gap:5px 14px}
 #ancientHall .ah-summary h2{font-size:19px;letter-spacing:.06em}
 #ancientHall .ah-summary span{color:var(--ah-sub);font-size:14px}

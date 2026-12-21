@@ -9,7 +9,7 @@ static class StudioFastTests
         var p=Defaults.Sample();
         var card=new ItemRef("card","Beacon");
         var story=new ItemRef("event","OldPier");
-        StudioTurn Turn(string text,ItemRef? target=null)=>new("fast",text,"instant","",target,[],false,"","running","",[]);
+        StudioTurn Turn(string text,ItemRef? target=null)=>new("fast",text,"instant","",target,[],true,"","running","",[]);
         StudioAnswer Parse(string text,ItemRef? target=null)=>StudioFast.Try(p,Turn(text,target),game)
             ??throw new InvalidOperationException("极速识别失败："+text);
         Project Apply(string text,ItemRef target)=>StudioPatch.Apply(p,p,Parse(text,target).Edits,false);
@@ -75,8 +75,8 @@ static class StudioFastTests
             "落叶：1费 造成8点伤害 升级后伤害+3并抽1张牌","落叶：2费 群伤7，斩杀回1费","当前卡牌：1费 造成9点伤害",
             "新增卡 霜斩 1费 造成8点伤害并获得力量","新增卡 霜斩 1费 造成8点伤害并施加2层中毒后抽牌"})
             Check(StudioFast.Try(p,Turn(text,card),game)==null,"不得截断："+text);
-        foreach(var turn in new[]{Turn(request,card) with{Mode="chat"},Turn(request,card) with{Reference="prototype"},
-            Turn(request,card) with{AllowDelete=true},Turn(request,card) with{Selected=[story]},Turn(batch) with{Selected=[card]}})
+        foreach(var turn in new[]{Turn(request,card) with{Mode="ancient"},Turn(request,card) with{Reference="prototype"},
+            Turn(request,card) with{Selected=[story]},Turn(batch) with{Selected=[card]}})
             Check(StudioFast.Try(p,turn,game)==null,"上下文边界");
     }
 }

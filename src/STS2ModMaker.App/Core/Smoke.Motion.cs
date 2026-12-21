@@ -68,8 +68,8 @@ static partial class Smoke
         string lite=CodexPrompt.Compose(g,Defaults.Sample(),null,new Chat(),"新增一张攻击牌",false);
         var whole=CodexContract.Schema();var single=CodexContract.Schema(["card"]);
         Test(single.Length<whole.Length/2&&single.Contains("upgradedCost")&&!single.Contains("upsertEvents"),
-            $"领域契约 {whole.Length} → {single.Length} 字符，单卡提示词相较上一版 4774 字符缩减 {1-lite.Length/4774d:P1}");
-        Test(lite.Length<3500 && lite.Contains("upgradedCost")&&!lite.Contains("EventOption")&&!lite.Contains("PotionModel"),"单卡领域裁剪 "+lite.Length+" 字符");
+              $"领域契约 {whole.Length} → {single.Length} 字符");
+        Test(lite.Contains("\"catalog\":") && lite.Contains("\"pages\":") && lite.Contains("upgradedCost")&&!lite.Contains("EventOption")&&!lite.Contains("PotionModel"),"全目录与单卡 API 按需注入 "+lite.Length+" 字符");
         Item Patch(string fields,string? request=null)=>CodexContract.Apply(p,"{\"reply\":\"已改\",\"upsertCards\":[{\"id\":\"Beacon\","+fields+"}]}",g,false,request:request).Project.Items[0];
         Test(Patch("\"cost\":1,\"upgradedCost\":1").CostUp==0&&Patch("\"cost\":3,\"upgradedCost\":2").CostUp==-1 &&
             Patch("\"costUp\":1","1费升级不变").CostUp==0&&Patch("\"desc\":\"造成99点伤害。\"").Desc.Contains("{Damage:diff()}"),"费用目标换算与中文插值预检");

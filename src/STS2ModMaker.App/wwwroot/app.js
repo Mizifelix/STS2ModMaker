@@ -53,6 +53,23 @@ async function api(route,data={}){
  const result=await r.json();if(!r.ok)throw Error(result.error||result);return result
 }
 const post=route=>api(route,{project:p});
+// Clean previews read the latest revision; unsaved previews use the visible project.
+const previewInput=()=>!dirty&&activeProject===p.id&&live.revision?{id:p.id,revision:live.revision}:{project:p};
+// Projects are JSON trees. Copy only their structure for an in-flight save, sharing
+// immutable strings (large PNGs/voice clips) rather than encoding the project twice.
+function captureData(value){
+ if(!value||typeof value!=='object')return value;
+ if(Array.isArray(value))return value.map(captureData);
+ const copy={...value};
+ for(const key of Object.keys(value))copy[key]=captureData(value[key]);
+ return copy
+}
+function sameData(a,b){
+ if(a===b)return true;
+ if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+ const keys=Object.keys(a);
+ return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&sameData(a[key],b[key]))
+}
 function report(e){say(e.message||e,true);$('#status').textContent='操作失败 · '+(e.message||e)}
 window.addEventListener('unhandledrejection',e=>report(e.reason));
 window.addEventListener('error',e=>report(e.error||e.message));
@@ -65,9 +82,9 @@ function shell(){
  $('#top').innerHTML=`<select id="projects" title="切换工程">${[...new Set([activeProject||p.id,...ids])].map(id=>option(id,!advanced&&id===p.id?p.name:id,activeProject===id)).join('')}</select>
  ${btn('new','新建','plus','ghost')}${btn('save','保存','save','', '保存 · Ctrl+S')}<div class="grow"></div>
  <button id="developerToggle" data-act="advanced" class="thin ghost" aria-pressed="${advanced}"><i></i>高级源码</button>
- <button data-ai="toggle" id="aiToggle" aria-controls="assistant" title="展开或收起 造物助手 · Ctrl+K 聚焦">${icon('spark')}造物助手</button>
- ${btn('refresh','','refresh','ghost','刷新原版索引')}${btn('dist','','folder','ghost','打开导出目录')}${btn('game','','play','ghost','启动游戏')}
- <div class="sep"></div>${btn('deploy','部署','deploy','outline','部署到游戏')}${btn('build',busy?'构建中':'一键构建','build','primary','编译并打包 · Ctrl+B')}`;
+ <button id="aiToggle" aria-controls="assistant" title="展开或收起 AI 助手 · Ctrl+K 聚焦">✦ AI 助手</button>
+ ${btn('refresh','','refresh','ghost','刷新原版索引')}${btn('dist','','folder','ghost','打开导出目录')}
+ <div class="sep"></div>${btn('build',busy?'构建中':'一键构建','build','outline','仅编译打包 · Ctrl+B')}${btn('quickReplace','⚡ 极速编译替换','','primary','保存、编译并替换整个工程，不启动游戏')}${btn('game','启动游戏','play','ghost','通过 Steam 启动游戏')}`;
  $('[data-act="build"]').disabled=busy;
  $('#nav').innerHTML=workbench.navigation();
  status();queueMicrotask(()=>window.workshopAI?.sync())
@@ -88,12 +105,13 @@ function revealSource(){
 }
 function go(k,index=-1){resetFocus(k);relationsOpen=false;relationFilter='全部';inspectMode='live';page=k;at=index>=0?index:p.items.findIndex(i=>i.kind===page);fileKey='';up=false;focusText='';resetSim();render()}
 function render(scroll=false){
+ marquee.sync(chosen());
  const y=scroll?$('#edit')?.scrollTop:0;
  const folds=scroll?[...document.querySelectorAll('[data-fold][open]')].map(e=>e.dataset.fold):[];
  document.body.dataset.mode=advanced?'developer':'simple';document.body.dataset.page=page;
  graph=linkGraph();shell();
  if(page==='home'){workbench.home();return}
- if(page==='ancients'){ancientHall.render();return}
+ if(page==='ancients'){ancientHall.render(scroll);return}
  if(['cardShelf','eventShelf','relicShelf'].includes(page)){workGallery.render(page.slice(0,-5));return}
  if(page==='overview'){relationsOpen?focusMap():overview();return}
  if(page==='library'){library();return}
@@ -120,7 +138,8 @@ function render(scroll=false){
  document.querySelectorAll('[data-fold]').forEach(el=>{if(folds.includes(el.dataset.fold))el.open=true});
  $('#edit').scrollTop=y||0;
  $('.tabs .on')?.scrollIntoView({block:'nearest',inline:'nearest'});
- preview()
+ preview();
+ if(!settings)autoFit.editor(i)
 }
 function settingsForm(){
  return block('基础信息',fields(input('id','Mod ID')+input('name','名称')+input('author','作者')+input('version','版本')+input('description','描述','area','wide')+input('minGameVersion','最低游戏版本')+input('affectsGameplay','影响游戏玩法','check')+input('dependencies','依赖项 · 逗号分隔','','wide','示例：Core@1.2.0, OtherMod'))+'<p class="hint mt">更换 ID 后另存。旧版本保存在 projects/backups。</p>')+
@@ -327,7 +346,7 @@ function preview(){
  let seq=++rev;clearTimeout(previewTimer);
  previewTimer=setTimeout(async()=>{
   try{
-   const g=await post('preview');if(seq!==rev||!$('#source'))return;
+   const g=await api('preview',previewInput());if(seq!==rev||!$('#source'))return;
    sourceData={...g.sources,[p.id+'.json']:g.manifest,...g.localization};
    if(i?.preConditionSummary?.startsWith('待实现：')&&/^Ancient[123]_/.test(i.id))sourceData[p.id+'_'+i.id+'.cs']='// '+i.preConditionSummary+'\n// '+i.desc;
    if(!(fileKey in sourceData))fileKey=i?p.id+'_'+i.id+'.cs':p.id+'.json';
@@ -387,6 +406,7 @@ function stage(){
   el.innerHTML=`<div class="resultStage"><div class="resultVisual">${el.innerHTML}</div>${drop}${relatedPanel(i.id)}</div>`
  }
  if(advanced&&page!=='event'&&$('#artwork'))el.insertAdjacentHTML('beforeend',`<button data-ai="art" class="artJump thin" title="定位换图区，也可将 PNG 拖到预览上">${icon('image')}换图</button>`);
+ if(i.kind!=='monster')autoFit.paint(el.querySelector('.art img'),i,i.kind);
  if(!i.png&&!i.motion?.images.portrait&&i.art&&el.querySelector('.art'))loadArt(i.art,el.querySelector('.art'))
 }
 let lastTexture;
@@ -603,40 +623,50 @@ function logs(){
  <div class="scroll log">${block('编译与打包',`<div class="row between mb"><span id="buildState">${busy?'构建中…':buildResult?'已构建 '+H(buildResult.id)+' · '+(buildResult.milliseconds/1000).toFixed(2)+' 秒':'尚未生成本次产物'}</span>${btn('deploy','部署','deploy','thin outline')}</div><pre id="log">${H(buildLog||'点击右上角「一键构建」。工坊会自动保存工程，生成 .NET 9 源码，编译 DLL 并打包 PCK。')}</pre>`)}
  ${buildResult?block('产物 · SHA-256',buildResult.files.map(f=>`<div class="result"><div class="row between"><b>${H(f.name)}</b>${f.size.toLocaleString()} 字节</div><span class="path">${f.sha256}</span></div>`).join('')):''}</div>`
 }
-async function save(){
+// Serialize autosaves with explicit saves. A second delete or Ctrl+Z can repaint
+// immediately; the next write will pick up the revision returned by the first.
+let saveTail;
+async function save(quickEdit=false){
+ const project=p;
+ while(saveTail)await saveTail;
+ if(p!==project)return false;
+ if(quickEdit&&!dirty)return true;
+ saveTail=saveNow(quickEdit);
+ try{return await saveTail}finally{saveTail=null}
+}
+async function saveNow(quickEdit){
  const id=p.id;
- if(activeProject.toLowerCase()!==id.toLowerCase()&&ids.some(x=>x.toLowerCase()===id.toLowerCase())&&!confirm('覆盖已有工程 '+id+'？'))return false;
+ if(activeProject.toLowerCase()!==id.toLowerCase()&&ids.some(x=>x.toLowerCase()===id.toLowerCase())){
+  if(quickEdit)throw Error('当前草稿与已有工程同名，未自动覆盖。请另存或按 Ctrl+S 手动保存。');
+  if(!confirm('覆盖已有工程 '+id+'？'))return false
+ }
  if(dirty)buildResult=null;
- const before=p,snapshot=JSON.stringify(p),saved=await live.saveProject(p);
+ const before=p,snapshot=captureData(p),saved=await live.saveProject(snapshot,quickEdit);
  if(!saved||p!==before||p.id!==id)return false;
- live.bind(id,saved.revision);
- window.legacyMergeWarning='';
- ids=saved.ids;dirty=JSON.stringify(p)!==snapshot;activeProject=id;
- if(dirty){shell();say('编辑仍在变化，请再次保存');return false}
- if(saved.completed){
-  const extra=saved.completed.items.length-p.items.length, powers=saved.completed.powers.length-p.powers.length;
-  p=saved.completed;render(true);
-  say('已保存 '+(advanced?id:p.name)+(extra||powers?' · 补全 '+extra+' 个条目、'+powers+' 个状态':' · 已补齐引用与变量'))
- }else {shell();if(page==='home')workbench.home();say('已保存 '+(advanced?id:p.name))}
+ ids=saved.ids;activeProject=id;
+ // Only changes since the submitted snapshot are still unsaved. In particular a
+ // stale quick delete may have received both a newer image and an updated card.
+ if(saved.completed)live.mergeIncoming({project:saved.completed,revision:saved.revision},'已合并工程更新',false,snapshot);
+ else{
+  live.bind(id,saved.revision,snapshot);
+  dirty=!sameData(p,snapshot)
+ }
+ if(dirty)return saveNow(quickEdit);
+ if(quickEdit){
+  status();
+  if($('#wbSaveState'))$('#wbSaveState').textContent='工程已保存';
+  return true
+ }
+ if(!saved.completed){shell();if(page==='home')workbench.home()}
+ say('已保存 '+(advanced?id:p.name)+(saved.completed?' · 已合并最新内容':''))
  return true
 }
-async function reviewedDeploy(){
- const project=structuredClone(p);
- const review=await api('deploymentReview',{project});
- if(review.conflicts.length)throw Error(review.conflicts.join('\n'));
- const actions=review.pause.map(name=>'停用：'+name);
- if(review.resume)actions.push('恢复并更新：'+review.resume);
- if(actions.length&&!confirm('部署 '+project.id+' 前需要切换以下清单：\n'+actions.join('\n')+
-    '\n停用会使该整包不再加载；仅重命名清单，保留 DLL 和 PCK。失败自动还原。确认继续？'))return '已取消，模组未改动';
- if(JSON.stringify(project)!==JSON.stringify(p))throw Error('工程已变化，请重新构建。');
- return api('deploy',{project,stamp:review.stamp})
+function quickReplace(closeGame=false){return live.deploy(closeGame)}
+async function launchGame(){
+ if(!live.uploading&&!busy)say(await api('game'))
 }
-async function deployNow(){
- if(busy)return;
- if(dirty||buildResult?.id!==p.id)return build(true);
- say(await reviewedDeploy())
-}
-async function build(deploy=false){
+async function build(){
+ if(live.uploading)return;
  if(busy||!await save())return;
  busy=true;buildResult=null;buildLog='开始生成…';go('build');
  const started=performance.now();
@@ -648,26 +678,14 @@ async function build(deploy=false){
  },450);
  try{
   buildResult=await post('build');buildLog=buildResult.log;
-  const message=buildResult.deployment==='review'?await reviewedDeploy():buildResult.deployment||(deploy?await reviewedDeploy():'构建成功，可以部署到游戏');
-  say(message)
+  say('构建成功，可以部署到游戏')
  }
  catch(e){buildLog=await api('log');report(e)}
  finally{clearInterval(timer);busy=false;shell();if(page==='build')logs()}
 }
 function unique(stem){let s=stem,n=2;while(p.items.some(x=>x.id.toLowerCase()===s.toLowerCase()))s=stem+n++;return s}
 function removeEntry(index){
- const item=p.items[index],key='@'+item.id;
- if(!confirm('删除 '+(item.zh||item.id)+'？'))return;
- batch.delete(itemKey(item));
- p.items.splice(index,1);
- for(const i of p.items){
-  if(item.kind==='character'&&i.pool===key)i.pool=({card:'ColorlessCardPool',relic:'SharedRelicPool',potion:'SharedPotionPool'})[i.kind];
-  if(i.kind==='character'){
-   if(item.kind==='card')i.startingDeck=i.startingDeck.filter(v=>v!==key);
-   if(item.kind==='relic')i.startingRelics=i.startingRelics.filter(v=>v!==key)
-  }
- }
- dirty=true;go(page)
+ marquee.remove([p.items[index]])
 }
 function append(i){
  i.id=unique(i.id);p.items.push(i);dirty=true;go(i.kind,p.items.length-1)
@@ -691,14 +709,14 @@ async function emptyWorkbench(){
  project(fresh,false,'home')
 }
 async function loadProject(id,landing='overview'){
- const prev=p,state=dirty&&JSON.stringify(p);
+ const prev=p,state=dirty&&captureData(p);
  const result=await api('projectSync',{id});
- if(prev!==p||(dirty&&JSON.stringify(p))!==state)return say('读取期间画面已改变，已取消切换。');
+ if(prev!==p||!sameData(dirty&&p,state))return say('读取期间画面已改变，已取消切换。');
  if(!result.project)throw Error('工程文件不存在：'+id);
  project(result.project,true,landing,result.revision);
  if(result.canInspect&&p.items.some(i=>i.kind==='relic'&&/^Ancient[123]_/.test(i.id)))workbench.verify()
 }
-function project(obj,saved=true,landing='overview',revision=''){live.reset(saved?obj.id:'',revision);batch.clear();scopeMode='active';p=obj;dirty=!saved&&landing!=='home';activeProject=saved?p.id:'';buildResult=null;buildLog='';go(landing)}
+function project(obj,saved=true,landing='overview',revision=''){p=obj;live.reset(saved?obj.id:'',revision);batch.clear();scopeMode='active';dirty=!saved&&landing!=='home';activeProject=saved?p.id:'';buildResult=null;buildLog='';go(landing)}
 let queryTimer;
 document.addEventListener('click',async ev=>{
  let button=ev.target.closest('button');if(!button)return;
@@ -754,7 +772,7 @@ document.addEventListener('click',async ev=>{
  }
  case 'escapeEvent':sim.n=-1;return stage();
  case 'batchAll':return updateBatch(p.items,true);
- case 'batchClear':return updateBatch(p.items,false);
+ case 'batchClear':return updateBatch(chosen(),false);
  case 'go':return go(a);
  case 'openEntry':return go(p.items[a].kind,+a);
  case 'artEntry':go(p.items[a].kind,+a);return $('#stage [data-ai="art"]').click();
@@ -782,10 +800,10 @@ document.addEventListener('click',async ev=>{
   ids=await api('delete',{id:activeProject,revision:live.revision});return ids.length?loadProject(ids[0]):emptyWorkbench();
  case 'restore':if(maySwitch())project(structuredClone(template),false);return;
  case 'import':if(maySwitch()){let value=await api('import');if(value){project(value,false);say('工程已导入')}}return;
- case 'deploy':return deployNow().catch(report);
- case 'export':case 'dist':case 'generated':case 'mods':case 'game':{
-  if(act==='game'&&!confirm('现在启动《杀戮尖塔 2》？'))return;
-  let result=await (['game','mods'].includes(act)?api(act):post(act));if(result)say(result);return
+ case 'quickReplace':case 'deploy':return quickReplace();
+ case 'game':return launchGame();
+ case 'export':case 'dist':case 'generated':case 'mods':{
+  let result=await (act==='mods'?api(act):post(act));if(result)say(result);return
  }
  case 'build':return build();
  case 'library':case 'lib':libKind=a;libQuery=libAct=libTag='';libCurrent=null;return go('library');
@@ -813,7 +831,12 @@ document.addEventListener('click',async ev=>{
  case 'clear':set(a,'');break;
  case 'imageDesk':return imageDesk.open('item');
  case 'drawArt':return taskDesk.prefill('给'+({card:'卡牌',relic:'遗物',potion:'药水',event:'事件',character:'角色',monster:'怪物'})[i.kind]+' @'+i.id+' 生成并替换原创图片 PNG，','review');
- case 'png':{let image=await api('png');if(!image)return;i.png=image;break}
+ case 'png':{
+  const image=await api('png');if(!image||current()!==i)return;
+  i.png=image;
+  if(i.kind==='monster')break;
+  i.artFit=autoFit.standard();dirty=true;render(true);return save(true)
+ }
  case 'exportPng':{const dest=await api('exportPng',{project:{id:p.id,items:[i]}});if(dest)say(dest);return}
  case 'restorePng':i.png=swappablePng.get(i);swappablePng.delete(i);break;
  case 'removePng':swappablePng.set(i,i.png);i.png='';break;
@@ -903,6 +926,7 @@ document.addEventListener('input',e=>{
   }
   refreshVars(current())
  }
+ if(k===path('zh')&&page==='relic'&&el.dataset.oldName===undefined)el.dataset.oldName=before;
  if(k===path('zh')&&page==='relic'&&current().en===before){
   current().en=el.value;
   const eng=document.querySelector('[data-bind="'+path('en')+'"]');if(eng)eng.value=el.value
@@ -912,9 +936,13 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',async e=>{
  let el=e.target,k=el.dataset.bind;
+ if(el.dataset.oldName!==undefined&&el.dataset.oldName.trim()!==el.value.trim()){
+  marquee.rememberName(current(),el.dataset.oldName);
+  delete el.dataset.oldName
+ }
  if(el.id==='libAct'){libAct=el.value;return search(false)}
  if(el.id==='libTag'){libTag=el.value;return search(false)}
- if(el.dataset.pick!==undefined)return updateBatch([p.items[+el.dataset.pick]],el.checked);
+ if(el.dataset.pick!==undefined)return updateBatch([marquee.item(el.dataset.pick)],el.checked);
  if(el.dataset.column)return updateBatch(p.items.filter(i=>i.kind===el.dataset.column),el.checked);
  if(el.id==='projects'){
   if(!maySwitch()){shell();return}
@@ -973,7 +1001,7 @@ function stats(i){
 }
 function thumbnail(i){
  const png=i.motion?.images.avatar||i.motion?.images.portrait||i.png;
- const img=png?`<img loading="lazy" alt="${H(i.zh)}" src="data:image/png;base64,${H(png)}">`:icon(i.kind);
+ const img=png?`<img ${i.motion?.images.avatar?'':'data-fit-item="'+H(i.id)+'"'} loading="lazy" alt="${H(i.zh)}" src="data:image/png;base64,${H(png)}">`:icon(i.kind);
  const original=!png&&i.art&&(advanced||!i.art.endsWith('/beta.tres'))&&i.kind!=='monster';
  return `<span class="art thumb ${i.kind}Thumb" ${original?'data-art="'+H(i.art)+'"':''}>${img}</span>`
 }
@@ -983,14 +1011,16 @@ const visibleThumbs=new IntersectionObserver(entries=>{
  }
 });
 function mountThumbs(){
+ autoFit.observe(main);
  visibleThumbs.disconnect();main.querySelectorAll('[data-art]').forEach(e=>visibleThumbs.observe(e))
 }
 // Batch selection follows stable model identities, never a filtered row number.
 const batch = new Set();
 let scopeMode='active';
 const itemKey=i=>i.kind+':'+i.id;
-const chosen=()=>p.items.filter(i=>batch.has(itemKey(i)));
-const pickBox=(i,n)=>`<label class="pickBox" title="勾选 · ${H(i.zh||i.id)}"><input type="checkbox" data-pick="${n}" aria-label="选择 ${H(i.zh||i.id)}" ${batch.has(itemKey(i))?'checked':''}></label>`;
+const chosen=()=>marquee.chosen();
+const pickBox=(i,n)=>`<label class="pickBox" title="勾选 · ${H(i.zh||i.id)} · 按住滑选，Shift 连选，Delete 删除"><input type="checkbox" data-pick="${n}" aria-label="选择 ${H(i.zh||i.id)}" ${batch.has(itemKey(i))?'checked':''}></label>`;
+const deleteButton=(i,n)=>btn('deleteEntry:'+n,'','del','ghost thin del quickDelete','删除 '+(i.zh||i.id)+' · Ctrl+Z 撤销');
 const columnBox=kind=>`<label class="pickColumn" title="全选或取消整栏"><input type="checkbox" data-column="${kind}">全选本栏</label>`;
 function reflectBatch(){
  const items=chosen();
@@ -998,7 +1028,8 @@ function reflectBatch(){
   batch.clear();items.forEach(i=>batch.add(itemKey(i)))
  }
  if(!items.length&&scopeMode==='selected')scopeMode='active';
- main.querySelectorAll('[data-pick]').forEach(box=>box.checked=batch.has(itemKey(p.items[box.dataset.pick])));
+ marquee.sync(items);
+ main.querySelectorAll('[data-pick]').forEach(box=>box.checked=batch.has(itemKey(marquee.item(box.dataset.pick))));
  main.querySelectorAll('[data-column]').forEach(box=>{
   const rows=p.items.filter(i=>i.kind===box.dataset.column),count=rows.filter(i=>batch.has(itemKey(i))).length;
   box.checked=!!count&&count===rows.length;box.indeterminate=count>0&&count<rows.length;box.disabled=!rows.length
@@ -1015,8 +1046,8 @@ function updateBatch(items,add){
  reflectBatch();window.workshopAI.sync()
 }
 function entryTab(i,n){
- return `<div class="selectTab">${pickBox(i,n)}<button data-act="tab:${n}" class="entryTab ${n===at?'on':''}" title="${H(advanced?i.zh+' / '+i.id:i.zh)}">
-  ${thumbnail(i)}<span><strong>${H(i.zh||i.id)}</strong><small>${H(stats(i).slice(0,2).join(' · '))}</small></span></button></div>`
+ return `<div class="selectTab" data-index="${n}">${pickBox(i,n)}<button data-act="tab:${n}" class="entryTab ${n===at?'on':''}" title="${H(advanced?i.zh+' / '+i.id:i.zh)}">
+  ${thumbnail(i)}<span><strong>${H(i.zh||i.id)}</strong><small>${H(stats(i).slice(0,2).join(' · '))}</small></span></button>${deleteButton(i,n)}</div>`
 }
 function overviewEntry(i,n){
  const text=i.kind==='event'?numbers(i,i.pages[0]?.text):numbers(i,i.desc||(advanced?i.descEn:''));
@@ -1028,7 +1059,7 @@ function overviewEntry(i,n){
    <span class="summary">${text||'添加效果描述…'}</span>
   </button>
   <div class="nodeChips overviewLinks">${relatedChips(i.id,true)}</div>
-  <div class="entryActions row">${btn('artEntry:'+n,'换图','image','thin ghost')}${btn('deleteEntry:'+n,'','del','ghost thin del','删除 '+i.zh)}</div>
+  <div class="entryActions row">${btn('artEntry:'+n,'换图','image','thin ghost')}${deleteButton(i,n)}</div>
  </article>`
 }
 function overview(){
@@ -1048,7 +1079,7 @@ function overview(){
 
   </div>
   <div class="pillars">${pillars.map(col).join('')}</div>
-  <div class="extraStrip row">${extras.map(k=>`<div class="row"><button data-go="${k}" class="thin ghost">${icon(k)}${labels[k]}</button><div class="extraList row">${entries.filter(e=>e.i.kind===k).map(({i,n})=>`<div class="selectExtra row" data-index="${n}">${pickBox(i,n)}<button data-act="openEntry:${n}" class="thin">${H(i.zh||i.id)} <small>${H(stats(i).join(' · '))}</small></button></div>`).join('')}${btn('add:'+k,'','plus','thin ghost','新建'+labels[k])}</div></div>`).join('')}</div>
+  <div class="extraStrip row">${extras.map(k=>`<div class="row"><button data-go="${k}" class="thin ghost">${icon(k)}${labels[k]}</button><div class="extraList row">${entries.filter(e=>e.i.kind===k).map(({i,n})=>`<div class="selectExtra row" data-index="${n}">${pickBox(i,n)}<button data-act="openEntry:${n}" class="thin">${H(i.zh||i.id)} <small>${H(stats(i).join(' · '))}</small></button>${deleteButton(i,n)}</div>`).join('')}${btn('add:'+k,'','plus','thin ghost','新建'+labels[k])}</div></div>`).join('')}</div>
  </div>`;
  mountThumbs();reflectBatch()
 }

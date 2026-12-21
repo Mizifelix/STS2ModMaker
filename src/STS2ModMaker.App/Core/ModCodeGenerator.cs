@@ -75,7 +75,7 @@ sealed partial class ModCodeGenerator(GameDecompiler game, Project p)
         var manifest=Encode(new{id=p.Id,name=p.Name,author=p.Author,description=p.Description,version=p.Version,
             has_pck=true,has_dll=true,extra_dlls=Array.Empty<string>(),extra_pcks=Array.Empty<string>(),
             dependencies,affects_gameplay=p.AffectsGameplay,min_game_version=p.MinGameVersion});
-        var entry=new StringBuilder(Header).AppendLine("[ModInitializer(nameof(Init))]\npublic static class ModEntry\n{\n    public static void Init()\n    {");
+        var entry=new StringBuilder(Header).AppendLine("[ModInitializer(nameof(Init))]\npublic static partial class ModEntry\n{\n    static partial void Configure();\n    public static void Init()\n    {");
         foreach(var i in p.Items)
         {
             if(AncientPlan.Pending(i))continue;
@@ -88,9 +88,10 @@ sealed partial class ModCodeGenerator(GameDecompiler game, Project p)
             if(i.Kind=="relic") Localize(i,".flavor",i.Flavor,i.FlavorEn);
             if(pack && i.Png.Length!=0)
             {
-                var bytes=Convert.FromBase64String(i.Png);
-                files.Add(p.Id+"/art/"+i.Id+".png",bytes);
-                files.Add(p.Id+"/art/"+i.Id+".ctex",Texture(bytes));
+                // The sidecar is the editable source. Game paths always point at the fitted CTEX.
+                var image=ImageBytes(i.Png,i.Kind,i.Kind is "monster" or "encounter"?null:i.ArtFit);
+                files.Add(p.Id+"/art/"+i.Id+".png",image.Raw);
+                files.Add(p.Id+"/art/"+i.Id+".ctex",image.Ctex);
             }
             string art=ArtPath(i,pack);
             string code=i.Kind switch {
@@ -112,6 +113,7 @@ sealed partial class ModCodeGenerator(GameDecompiler game, Project p)
             sources.Add("IroncladTrackLifetime.cs",IroncladTrackLifetime.Source);
             entry.AppendLine("        IroncladTrackLifetime.Install();");
         }
+        entry.AppendLine("        Configure();");
         entry.AppendLine($"        new Harmony(\"studio.{p.Id}\").PatchAll(typeof(ModEntry).Assembly);\n    }}");
         if(p.Items.Any(i=>i.CustomExtraMembers.Contains("ModEntry.LastDrink",StringComparison.Ordinal)))
             entry.AppendLine("    internal static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Player, object> LastDrink = new();");
@@ -169,15 +171,21 @@ sealed partial class ModCodeGenerator(GameDecompiler game, Project p)
         if(pack)
             foreach(var scene in p.AncientScenes)
             {
+                // Map/dialogue fallback icons need a square canvas, not the wide portrait stage.
+                if(scene.Avatar.Length==0 && scene.Portrait.Length!=0)
+                    files.Add($"{p.Id}/art/AncientScene{scene.Act}Avatar.ctex",
+                        ImageBytes(scene.Portrait,"avatar",scene.AvatarFit).Ctex);
                 foreach(var (slot,data) in new[]{("Voice",scene.Voice),("FarewellVoice",scene.FarewellVoice)})
                     if(data.Length>0)files.Add($"{p.Id}/art/AncientScene{scene.Act}{slot}.wav",Convert.FromBase64String(data));
-                foreach(var (slot,data) in new[]{("Background",scene.Background),("Portrait",scene.Portrait),("Avatar",scene.Avatar),("DialogueBox",scene.DialogueBox)})
+                foreach(var (slot,data,fit) in new[]{("background",scene.Background,scene.BackgroundFit),
+                    ("portrait",scene.Portrait,scene.PortraitFit),("avatar",scene.Avatar,scene.AvatarFit),
+                    ("dialogueBox",scene.DialogueBox,scene.DialogueBoxFit)})
                 {
                     if(data.Length==0)continue;
-                    var bytes=Convert.FromBase64String(data);
-                    string path=$"{p.Id}/art/AncientScene{scene.Act}{slot}";
-                    files.Add(path+".png",bytes);
-                    files.Add(path+".ctex",Texture(bytes));
+                    var image=ImageBytes(data,slot,fit);
+                    string path=$"{p.Id}/art/AncientScene{scene.Act}{char.ToUpperInvariant(slot[0])}{slot[1..]}";
+                    files.Add(path+".png",image.Raw);
+                    files.Add(path+".ctex",image.Ctex);
                 }
             }
         AppendRoster(entry);

@@ -202,6 +202,8 @@ function playStage(i,el){
  <div class="screenBar demos">${Object.entries(demos).map(([k,t])=>mini('slot',k,t,key===k)).join('')}</div></div>`;
  const canvas=$('#motionPlayer'),c=canvas.getContext('2d'),info=$('#frameInfo'),pause=$('[data-play]');
  const imgs=show.map(data=>{const img=new Image();img.src='data:image/png;base64,'+data;return img});
+ if(imgs.length&&(!frames.length||key==='portrait'))
+  autoFit.raster(i,'character').ready.then(url=>{if(canvas.isConnected)imgs[0].src=url}).catch(report);
  if(!imgs.length&&i.art){
   const holder=document.createElement('div');holder.hidden=true;canvas.after(holder);
   loadArt(i.art,holder).then(()=>{const image=holder.querySelector('canvas,img');if(image)imgs.push(image)})
@@ -244,7 +246,9 @@ async function addFrames(raw){
  if(key in actionNames)(m.frames[key]??=[]).push(...values);
  else if(key==='spine')list.forEach((f,n)=>m.spine[f.name]=values[n]);
  else m.images[key]=values[0];
- persistSlot(i,key);render(true)
+ if(key==='portrait')i.artFit=autoFit.standard();
+ persistSlot(i,key);render(true);
+ if(key==='portrait')await save(true)
 }
 document.addEventListener('input',e=>{
  const x=e.target,key=x.dataset.tune;

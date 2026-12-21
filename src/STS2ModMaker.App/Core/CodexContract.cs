@@ -5,7 +5,10 @@ namespace Maker.Core;
 
 record ItemRef(string Kind,string Id);
 record Change(string Kind,string Id,string Name,string Action,string Summary="");
-record PatchResult(Project Project,string Reply,List<Change> Changes,ItemRef? Focus);
+record PatchResult(Project Project,string Reply,List<Change> Changes,ItemRef? Focus)
+{
+    internal IconRequest[] IconJobs {get;init;}=[];
+}
 
 // One vocabulary for both the CLI output schema and the strict local reader.
 // Nullable wire members represent omitted fields, never a request to clear an old value.
@@ -15,16 +18,21 @@ static class CodexContract
         ["upsertCards"]="card",["upsertRelics"]="relic",["upsertEvents"]="event",
         ["upsertPotions"]="potion",["upsertCharacters"]="character",["upsertMonsters"]="monster",["upsertEncounters"]="encounter"
     };
-    static readonly string common="!id zh en customUsings customExtraMembers changeSummary";
+    static readonly string common="!id zh en customUsings customExtraMembers changeSummary artFit:fit";
     const string logic=" preConditionSummary preConditionMode preConditionExpr preCode postConditionSummary postCode";
     // !required, #integer, %decimal, ?boolean, []list, :definition. Relic png is a symbolic reference only, never image bytes.
     static readonly Dictionary<string,string> Shapes=new()
     {
+        ["root"]="!reply modMetaPatch:meta upsertCards:card[] upsertPowers:sharedPower[] upsertRelics:relic[] upsertEvents:event[] upsertPotions:potion[] upsertCharacters:character[] upsertMonsters:monster[] upsertEncounters:encounter[] upsertFramework:framework[] upsertAncients:ancient[] deleteItems:target[] focusTarget:target iconJobs:icon[]",
+        ["framework"]="!id !code",
         ["track"]="%duration ?loop frames:frame[]",
         ["frame"]="%time %x %y %scale %angle %opacity ease",
-        ["ancient"]="!id name subtitle dialogue farewell ?replaceOriginal ?showAvatar boxColor textColor #boxOpacity #volume portraitMotion:track backgroundMotion:track",
-        ["root"]="!reply modMetaPatch:meta upsertCards:card[] upsertPowers:sharedPower[] upsertRelics:relic[] upsertEvents:event[] upsertPotions:potion[] upsertCharacters:character[] upsertMonsters:monster[] upsertEncounters:encounter[] upsertAncients:ancient[] deleteItems:target[] focusTarget:target",
-        ["meta"]="name author version description ?affectsGameplay minGameVersion dependencies",
+        ["ancient"]="!id name subtitle dialogue farewell ?replaceOriginal ?showAvatar boxColor textColor #boxOpacity %boxX %boxY %boxScale "+
+            "#boxWidth #boxHeight #textPadX #textPadY #fontSize #avatarSize #avatarGap %avatarX %avatarY ?showTitle %titleX %titleY %titleScale "+
+            "#volume portraitMotion:track backgroundMotion:track backgroundFit:fit portraitFit:fit avatarFit:fit dialogueBoxFit:fit",
+        ["fit"]="mode focus %scale %x %y",
+        ["icon"]="!kind !id !prompt",
+        ["meta"]="name author version description ?affectsGameplay minGameVersion dependencies hiddenAncientTemplates[]",
         ["target"]="!kind !id",
         ["card"]=common+logic+" desc descEn pool rarity type target #cost #costUp #upgradedCost keywords[] vars:variable[] effects:effect[] art ?replaceArt customOnPlayCode customOnUpgradeCode customPower:power",
         ["relic"]=common+logic+" desc descEn flavor flavorEn pool rarity hook ?counter vars:variable[] effects:effect[] art png ?replaceArt customHookCode customPower:power",
@@ -48,7 +56,8 @@ static class CodexContract
         // Only include object definitions reachable from the requested mutation sections.
         var names=new HashSet<string>{"root","meta","target"};
         string root=string.Join(" ",Shapes["root"].Split(' ').Where(field=>!field.StartsWith("upsert") ||
-            field.StartsWith("upsertAncients:") || field.StartsWith("upsertPowers:") && domains.Contains("power") || Sections.Any(k=>field.StartsWith(k.Key+":")&&domains.Contains(k.Value))));
+            field.StartsWith("upsertFramework:") || field.StartsWith("upsertAncients:") ||
+            field.StartsWith("upsertPowers:") && domains.Contains("power") || Sections.Any(k=>field.StartsWith(k.Key+":")&&domains.Contains(k.Value))));
         void Visit(string shape)
         {
             foreach(var f in shape.Split(' ').Where(f=>f.Contains(':')))
@@ -241,13 +250,34 @@ static class CodexContract
         return summary.Length>80?summary[..79]+"…":summary;
     }
 
+    // The hidden set is re-checked by ID after applying the patch. A selected template can
+    // become a real relic but cannot grant the model write access to other installed items.
+    internal static bool SelectedEdit(IEnumerable<ItemRef> selected,StudioEdit edit)=>
+        edit.Field=="$add" || edit.Kind=="template" || edit.Kind=="project" && edit.Field=="hiddenAncientTemplates" ||
+        edit.Kind=="project" && edit.LocalValue!=null && edit.Field.StartsWith("ancientScenes.") && selected.Contains(new ItemRef("ancient",edit.Field.Split('.')[1])) ||
+        selected.Contains(new ItemRef(edit.Kind,edit.Id));
+
     // Existing objects outside a selection are read-only. New powers/tokens must be dependencies.
-    static void CheckSelection(Project before,Project after,ISet<ItemRef> selected,List<Change> changes)
+    internal static void CheckSelection(Project before,Project after,ISet<ItemRef> selected,List<Change> changes)
     {
+        var templates=GameDecompiler.VisibleTemplates(before).Where(t=>selected.Contains(new("template",t.Id))).ToArray();
+        var hidden=before.HiddenAncientTemplates.ToHashSet();
+        hidden.SymmetricExceptWith(after.HiddenAncientTemplates);
+        foreach(string id in hidden)
+        {
+            var template=GameDecompiler.Presets.Single(t=>t.Id==id);
+            if(!selected.Contains(new("template",id)) &&
+               !before.Items.Any(i=>template.Matches(i) && selected.Contains(new("relic",i.Id))))
+                throw Bad("未勾选的先古模板发生变化："+id);
+        }
         foreach(var old in before.Items.Where(i=>!selected.Contains(new(i.Kind,i.Id))))
-            if(Encode(old)!=Encode(after.Items.Single(i=>i.Id==old.Id)))throw Bad("未勾选的条目发生变化："+old.Id);
+            if(Encode(old)!=Encode(after.Items.SingleOrDefault(i=>i.Id==old.Id)))throw Bad("未勾选的条目发生变化："+old.Id);
+        foreach(var old in before.Powers.Where(i=>!selected.Contains(new("power",i.Id))))
+            if(Encode(old)!=Encode(after.Powers.SingleOrDefault(i=>i.Id==old.Id)))throw Bad("未勾选的能力发生变化："+old.Id);
         var refs=new HashSet<string>(StringComparer.Ordinal);
-        foreach(var i in after.Items.Where(i=>selected.Contains(new(i.Kind,i.Id))))
+        var promoted=after.Items.Where(i=>templates.Any(t=>t.Matches(i))).ToHashSet();
+        if(templates.Any(t=>promoted.Count(t.Matches)>1))throw Bad("同一个内置模板不能重复加入。");
+        foreach(var i in after.Items.Where(i=>selected.Contains(new(i.Kind,i.Id)) || promoted.Contains(i)))
         {
             foreach(var e in i.Effects.Concat(i.Pages.SelectMany(pg=>pg.Choices).SelectMany(c=>c.Effects)))refs.Add(e.Ref);
             foreach(var m in i.Moves){refs.Add(m.Buff);refs.Add(m.Debuff);}
@@ -256,8 +286,11 @@ static class CodexContract
             refs.UnionWith(i.StartingDeck);refs.UnionWith(i.StartingRelics);
         }
         foreach(var change in changes.Where(c=>c.Action=="新增"))
+        {
+            if(promoted.Any(i=>i.Id==change.Id && i.Kind==change.Kind))continue;
             if(change.Kind is not ("card" or "power" or "relic" or "character") || !refs.Contains("@"+change.Id))
                 throw Bad("勾选范围外的新增项："+change.Id);
+        }
     }
 
     // A single literal damage/block clause can safely follow the corresponding variable.
@@ -276,48 +309,90 @@ static class CodexContract
         }
     }
 
-    internal static bool SelectedEdit(IEnumerable<ItemRef> selected,StudioEdit edit)=>
-        selected.Contains(new ItemRef(edit.Kind,edit.Id)) || edit.Kind=="project" && edit.LocalValue!=null &&
-        edit.Field.StartsWith("ancientScenes.") && selected.Contains(new ItemRef("ancient",edit.Field.Split('.')[1]));
-
-    public static PatchResult Apply(Project original,string text,GameDecompiler game,bool allowDelete,ISet<ItemRef>? repairScope=null,ISet<ItemRef>? selected=null,string? request=null)
+    public static PatchResult Apply(Project original,string text,GameDecompiler game,bool allowDelete=true,ISet<ItemRef>? repairScope=null,ISet<ItemRef>? selected=null,string? request=null,StudioEdit[]? fileEdits=null)
     {
         var root=Parse(text);
-        var project=Decode<Project>(Encode(original));
+        var project=StudioPatch.DeepCopy(original);
         var changes=new List<Change>();
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         ItemRef Target(JsonNode n)
         {
             var key=n.Deserialize<ItemRef>(Json)!;
-            if(key.Kind!="power"&&!Sections.ContainsValue(key.Kind)) throw Bad("未知目标 "+key.Kind);
-            Id(key.Id);
+            if(key.Kind=="ancient")StudioPatch.Act(key.Id);
+            else
+            {
+                if(key.Kind is not ("power" or "framework" or "template")&&!Sections.ContainsValue(key.Kind))throw Bad("未知目标 "+key.Kind);
+                Id(key.Id);
+            }
             return key;
+        }
+        var jobs=root["iconJobs"]?.Deserialize<IconRequest[]>(Json)??[];
+        if(jobs.Length!=0 && repairScope!=null)throw Bad("编译修复不能重新生成图片。");
+        if(fileEdits is {Length:>0})
+        {
+            if(root.Any(k=>k.Key is not ("reply" or "focusTarget" or "iconJobs") && k.Value is not JsonArray {Count:0}))
+                throw Bad("请只编辑工程副本或只返回补丁，不能重复写入。");
+            if(repairScope!=null && fileEdits.Any(e=>e.Field is "$add" or "$delete" || !repairScope.Contains(new(e.Kind,e.Id))))
+                throw Bad("工程副本包含修复范围之外的变更。");
+            if(selected!=null && fileEdits.Any(e=>!SelectedEdit(selected,e)))
+                throw Bad("工程副本包含勾选范围之外的变更。");
+            project=StudioPatch.Apply(original,original,fileEdits,allowDelete);
+            foreach(var g in fileEdits.GroupBy(e=>new ItemRef(e.Kind,e.Id)))
+            {
+                var key=g.Key;
+                string name=project.Items.Concat(original.Items).FirstOrDefault(i=>i.Id==key.Id&&i.Kind==key.Kind)?.Zh??key.Id;
+                string action=g.First().Field switch{"$add"=>"新增","$delete"=>"删除",_=>"修改"};
+                if(action=="删除")seen.Add(key.Id);
+                changes.Add(new(key.Kind,key.Id,name,action,"工作区回读"));
+            }
+        }
+        var special=new HashSet<ItemRef>();
+        foreach(string kind in new[]{"framework","ancient"})
+        {
+            if(root[kind=="framework"?"upsertFramework":"upsertAncients"] is not JsonArray rows)continue;
+            foreach(var row in rows)
+            {
+                string id=row!["id"]!.GetValue<string>();
+                var key=new ItemRef(kind,id);
+                if(!special.Add(key) || selected!=null&&!selected.Contains(key) || repairScope!=null&&!repairScope.Contains(key))
+                    throw Bad("重复或超出范围的补丁："+id);
+                bool exists;
+                if(kind=="framework")
+                {
+                    string code=row["code"]!.GetValue<string>();
+                    exists=project.Framework.TryGetValue(Id(id),out var old);
+                    if(old==code)continue;
+                    project.Framework[id]=code;
+                }
+                else
+                {
+                    int act=StudioPatch.Act(id);
+                    var old=project.AncientScenes.SingleOrDefault(s=>s.Act==act);
+                    exists=old!=null;
+                    var fields=row.AsObject();
+                    fields.Remove("id");
+                    var data=JsonSerializer.SerializeToNode(old??new AncientScene{Act=act},Json)!.AsObject();
+                    Merge(data,fields);
+                    var next=data.Deserialize<AncientScene>(Json)!;
+                    if(old!=null)
+                    {
+                        if(Encode(old)==Encode(next))continue;
+                        project.AncientScenes[project.AncientScenes.IndexOf(old)]=next;
+                    }
+                    else project.AncientScenes.Add(next);
+                }
+                if(!exists && repairScope!=null)throw Bad("修复不可新增："+id);
+                changes.Add(new(kind,id,kind=="ancient"?$"第{id}章先古":id+".cs",exists?"修改":"新增"));
+            }
         }
         if(root["modMetaPatch"] is JsonObject meta && meta.Count>0)
         {
-            if(repairScope!=null || selected!=null)throw Bad("限定范围内不能改工程元数据");
+            if(repairScope!=null || selected!=null && meta.Any(k=>k.Key!="hiddenAncientTemplates"))throw Bad("限定范围内不能改工程元数据");
+            if(!allowDelete && meta.ContainsKey("hiddenAncientTemplates"))throw Bad("本轮未授权移除模板");
             var data=JsonSerializer.SerializeToNode(project,Json)!.AsObject();
             Merge(data,meta);
             project=data.Deserialize<Project>(Json)!;
             if(Encode(project)!=Encode(original))changes.Add(new("settings",project.Id,project.Name,"修改"));
-        }
-        if(root["upsertAncients"] is JsonArray scenes)
-        foreach(var node in scenes)
-        {
-            var row=node!.AsObject();
-            string id=row["id"]!.GetValue<string>();
-            var key=new ItemRef("ancient",id);
-            if(id is not ("1" or "2" or "3") || selected!=null&&!selected.Contains(key) || repairScope!=null&&!repairScope.Contains(key) ||
-                changes.Any(c=>c.Kind=="ancient"&&c.Id==id))throw Bad("请检查先古章节或所选范围");
-            var old=project.AncientScenes.SingleOrDefault(s=>s.Act==int.Parse(id));
-            var data=JsonSerializer.SerializeToNode(old??new AncientScene{Act=int.Parse(id)},Json)!.AsObject();
-            row.Remove("id");
-            Merge(data,row);
-            var scene=data.Deserialize<AncientScene>(Json)!;
-            AncientAnimation.Check(scene);
-            if(old==null)project.AncientScenes.Add(scene);
-            else project.AncientScenes[project.AncientScenes.IndexOf(old)]=scene;
-            changes.Add(new("ancient",id,"第"+id+"章先古",old==null?"新增":"修改"));
         }
         if(root["upsertPowers"] is JsonArray powers)
         foreach(var n in powers)
@@ -425,6 +500,25 @@ static class CodexContract
             if(!allowDelete||repairScope!=null)throw Bad("本轮未授权删除，未提交任何变更");
             var key=Target(n!);
             if(selected!=null && !selected.Contains(key))throw Bad("不能删除未选项："+key.Id);
+            if(key.Kind=="template")
+            {
+                string title=GameDecompiler.PresetName(key.Id);
+                if(title=="" || !special.Add(key))throw Bad("未知或重复的先古模板："+key.Id);
+                if(!project.HiddenAncientTemplates.Contains(key.Id))
+                {
+                    project.HiddenAncientTemplates.Add(key.Id);
+                    changes.Add(new("template",key.Id,title,"隐藏"));
+                }
+                continue;
+            }
+            if(key.Kind is "framework" or "ancient")
+            {
+                if(!special.Add(key) || !(key.Kind=="framework"?project.Framework.Remove(key.Id):
+                    project.AncientScenes.RemoveAll(s=>s.Act==StudioPatch.Act(key.Id))==1))
+                    throw Bad("删除目标不存在或冲突："+key.Id);
+                changes.Add(new(key.Kind,key.Id,key.Kind=="ancient"?$"第{key.Id}章先古":key.Id+".cs","删除"));
+                continue;
+            }
             if(key.Kind=="power")
             {
                 var power=project.Powers.SingleOrDefault(w=>w.Id==key.Id);
@@ -438,24 +532,29 @@ static class CodexContract
             project.Items.Remove(old);
             changes.Add(new(key.Kind,key.Id,old.Zh,"删除"));
         }
-        ItemRef? focus=root["focusTarget"] is JsonNode dest?
-            dest["kind"]?.GetValue<string>()=="ancient"?dest.Deserialize<ItemRef>(Json):Target(dest):null;
+        ItemRef? focus=root["focusTarget"] is JsonNode dest?Target(dest):null;
+        if(focus!=null && changes.Any(c=>c.Action=="删除" && c.Kind==focus.Kind && c.Id==focus.Id))focus=null;
+        GameDecompiler.RememberReplacements(original,project);
         if(changes.Count>0)
         {
+            ProjectCompletion.UnlinkRemoved(original,project);
             int cardsBefore=project.Items.Count,powersBefore=project.Powers.Count;
             ProjectCompletion.Apply(project,game);
             foreach(var card in project.Items.Skip(cardsBefore))changes.Add(new(card.Kind,card.Id,card.Zh,"补全"));
             foreach(var power in project.Powers.Skip(powersBefore))changes.Add(new("power",power.Id,power.Zh,"补全"));
-            if(changes.Any(c=>c.Action=="补全"&&(repairScope!=null||seen.Contains(c.Id))))
-                throw Bad("修复范围外的引用或删除项仍被引用");
+            if(repairScope!=null && changes.Any(c=>c.Action=="补全"))
+                throw Bad("补全项超出编译修复范围");
         }
         if(selected!=null)CheckSelection(original,project,selected,changes);
-        if(focus!=null && !(focus.Kind=="ancient"?project.AncientScenes.Any(s=>s.Act.ToString()==focus.Id):focus.Kind=="power"?project.Powers.Any(v=>v.Id==focus.Id):
-            project.Items.Any(i=>i.Id==focus.Id&&i.Kind==focus.Kind)))throw Bad("跳转目标不存在");
+        if(focus!=null && !(focus.Kind switch{
+            "power"=>project.Powers.Any(v=>v.Id==focus.Id),
+            "framework"=>project.Framework.ContainsKey(focus.Id),
+            "ancient"=>project.AncientScenes.Any(s=>s.Act==StudioPatch.Act(focus.Id)),
+            _=>project.Items.Any(i=>i.Id==focus.Id&&i.Kind==focus.Kind)}))throw Bad("跳转目标不存在");
         ProjectStore.Check(project);
         if(changes.Count>0)_=new ModCodeGenerator(game,project).Generate(false);
         var reply=root["reply"]!.GetValue<string>();
         if(changes.Any(c=>c.Kind=="power"&&c.Action=="补全"))reply+=" 已补为可叠层标记，可在工程能力里添加触发效果。";
-        return new(project,reply,changes,focus);
+        return new(project,reply,changes,focus){IconJobs=jobs};
     }
 }

@@ -1,25 +1,10 @@
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using static Maker.Core.Workspace;
+using static Maker.Core.ProjectContext;
 namespace Maker.Core;
 
 static class CodexPrompt
 {
-    // Do not materialize large PNG strings while preparing a batch.
-    static readonly JsonSerializerOptions Compact=new(Json)
-    {
-        WriteIndented=false,
-        TypeInfoResolver=new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver
-        {
-            Modifiers={ info=>{
-                if(info.Type==typeof(Item))foreach(var prop in info.Properties.Where(p=>p.Name is "png" or "motion"))prop.ShouldSerialize=(_,_)=>false;
-            } }
-        }
-    };
-    static string Short(string s,int limit)=>s.Length<=limit?s:s[..limit]+"…";
-    static string AsJson(object? v)=>JsonSerializer.Serialize(v,Compact);
     static readonly HashSet<string> Common=new(StringComparer.Ordinal) {
         "StrengthPower","DexterityPower","VulnerablePower","WeakPower","FrailPower","PoisonPower","ArtifactPower",
         "BlockNextTurnPower","PlatingPower","FocusPower","ThornsPower","IntangiblePower","BufferPower","RegenPower",
@@ -47,112 +32,30 @@ static class CodexPrompt
             Regex.IsMatch(text,many+"的?"+icon+"|"+icon+after+"|(?:每一?件|逐[一件个])[^。；]{0,10}"+icon);
     }
 
-    internal const string ProjectGuide="可按本轮需求跨当前工程条目联动，焦点仅用于消歧。catalog 是未展开的目录 [类型,ID,名称]，不等于缺少工程权限。";
-    internal static bool NeedsCatalog(string request)=>Regex.IsMatch(request,
-        @"工程|项目|模组|全[部体套局量]|所有|批量|逐[一件个项张]|每[个件项张]|这[些批]|清单|目录|有哪|多少|查询|查看|检查|分析|评估|联动|搭配|关联|配套|协同|权限|\b(all|project|list)\b",RegexOptions.IgnoreCase);
+    internal const string ProjectGuide="catalog 是完整工程目录（kind、id、zh、core、desc），items、powers、framework、ancientScenes 是当前工程数据。按稳定 ID 关联，焦点仅用于消歧。短追问结合最近需求、已应用变更和现有代码处理。先古奖励是 ID 以 Ancient1_、Ancient2_ 或 Ancient3_ 开头的 relic；实装时补齐可执行逻辑，再清除对应 preConditionSummary 的「待实现：」标记，否则不进奖励池。";
+    internal const string WorkGuide="全权工作模式：仅咨询、提问或讨论时直接回答，所有修改与生图列表留空；有创作、修改、删除、换图、绘制、排版、适配或实装意图时（含问句）本轮直接返回完整变更，无需用户切换模式或另行授权。";
+    internal const string ArtGuide="用户要求绘制新图或批量换图时返回 iconJobs:[{kind,id,prompt}]，按稳定 ID 逐个列出，每项写明主体、配色与画风，由工坊直接生图并替换；kind=card/relic/potion/character/event/monster/ancient。先古场景 id 为章节字符串 1/2/3，prompt 以立绘：、背景：、头像：或对话框：开头。无需绘制则 iconJobs=[]。勿输出图片字节或磁盘路径。复用已有遗物图时，art 为原版资源索引，png 为 @同类条目ID 或空串还原，二选一。";
+    internal const string TemplateGuide="先古殿堂=工程内先古遗物+ancientTemplates（按 act 章号列出的可见内置模板，未写入工程）。replacedAncientTemplates 是同名旧版与工程新版 replacedBy 的对应，不是第二件在用遗物；hiddenAncientTemplates 是已移除模板 ID。用户指旧版时只隐藏模板，保留新版，勿按同名误删或重新添加。";
+    internal const string FitGuide="画幅配置：条目 artFit；先古场景 backgroundFit/portraitFit/avatarFit/dialogueBoxFit。对象 {mode:'cover'或'contain',focus:'center'或'top'或'bottom',scale:100,x:0,y:0}，数值为百分比。";
+    const string SourceFile=@"(?:Framework\.)?\w+\.cs";
 
-    // Read-only index for items without detailed context. Do not serialize art bytes or script bodies.
-    static IEnumerable<string[]> FileAndSceneNames(Project p)=>
-        p.Framework.Keys.Select(id=>new[]{"framework",id,id+".cs"})
-            .Concat(p.AncientScenes.Select(s=>new[]{"ancientScene",s.Act.ToString(),s.Name}));
-    internal static string[][] Catalog(Project p,ISet<ItemRef> detailed)=>
-        p.Items.Select(i=>new[]{i.Kind,i.Id,i.Zh})
-            .Concat(p.Powers.Select(i=>new[]{"power",i.Id,i.Zh}))
-            .Concat(FileAndSceneNames(p))
-            .Where(row=>!detailed.Contains(new(row[0],row[1]))).ToArray();
+    internal static string Initialization(string id)=>
+        $"命名空间 Mod_{id}；初始化可在补丁中实现 public static partial class ModEntry {{ static partial void Configure() {{ /* 初始化 */ }} }}，在 PatchAll 前调用。";
 
-    internal const string ArtGuide="只有明确要求换图才可改已有遗物的图片，art 与 png 二选一。art 指向有效的原版索引资源，设置后移除自定义图。png 用 @同类条目ID 复制该项的自定义图片（没有则用其 art），空串还原。不得填写图片字节或磁盘路径。新图由工坊独立生图通道生成，本次结构化回复勿声称已生图。";
-
-    // Whole-project inventories and artwork planning need stable references, not scripts.
-    internal static object? Overview(Project p,string request,ItemRef? focus,ISet<ItemRef>? selected,bool batch)
-    {
-        bool art=Regex.IsMatch(request,@"图标|图片|配图|贴图|绘制|换图|重绘|生图|\b(icons?|art|png)\b",RegexOptions.IgnoreCase);
-        if(!batch && !art && selected==null &&
-            Regex.IsMatch(request,"清单|目录|有哪些|多少[个件项张]|列出|总览|有什么|都有啥|权限") &&
-            !Regex.IsMatch(request,"修改|调整|新增|创建|设计|删除|效果|机制|代码|描述|伤害|费用|数值|脚本|前置|后置|条件"))
-            return new{p.Id,p.Name,catalog=Catalog(p,new HashSet<ItemRef>())};
-        if(!art && !batch)return null;
-        if(Regex.IsMatch(request,@"(?:修改|调整|更改|重做|新增|设计|查看|分析).{0,6}(?:机制|效果|条件|费用|伤害|名称|代码|脚本|数值|触发时机)|(?:效果|机制|条件|伤害|名称|代码|数值)(?:改为|改成|设为|换成)"))return null;
-        if(!batch && Regex.IsMatch(request,"卡牌|药水|角色|怪物|事件|先古背景|立绘|头像|对话框"))return null;
-        if(!art && (!Regex.IsMatch(request,"数据|清单|查看|列出|展示|有哪些|信息|列表|遗物[？?。]?$") || Regex.IsMatch(request,"改名|机制|触发|代码|脚本|数值")))return null;
-        bool Named(string value)=>value.Length>0 && request.Contains(value,StringComparison.OrdinalIgnoreCase);
-        var rows=p.Items.Where(i=>i.Kind=="relic" && (selected!=null ? selected.Contains(new(i.Kind,i.Id)) :
-            batch || focus==new ItemRef(i.Kind,i.Id) || Named(i.Zh) || Named(i.En) || Named(i.Id)))
-            .Select(i=>new{i.Kind,i.Id,i.Zh,i.En,i.Desc,i.Art,hasCustomPng=i.Png.Length>0}).ToArray();
-        if(rows.Length==0)return null;
-        if(batch && selected==null)return new{p.Id,items=rows,catalog=Catalog(p,rows.Select(i=>new ItemRef(i.Kind,i.Id)).ToHashSet())};
-        return new{p.Id,items=rows};
-    }
-
-    internal static object Summary(Project p,ItemRef? active,ISet<ItemRef>? scope,bool repair)
-    {
-        var rows=new List<object>();
-        foreach(var i in p.Items)
-        {
-            var key=new ItemRef(i.Kind,i.Id);
-            bool detail=scope?.Contains(key)==true || scope==null && active==key;
-            if(repair && !detail)continue;
-            if(!detail)
-            {
-                if(scope!=null || active==null){rows.Add(new[]{i.Kind,i.Id,i.Zh});continue;}
-                var core=i.Kind switch{
-                    "card"=>$"{i.Cost}/{i.CostUp} {i.Type} {i.Pool}",
-                    "potion"=>$"{i.Pool} {i.Usage} {i.Target}","character"=>$"{i.TemplateCharacter} {i.StartingHp}/{i.StartingGold}/{i.MaxEnergy}",
-                    "relic"=>i.Hook,"monster"=>$"{i.HpMin}-{i.HpMax} {i.Pattern}",
-                    "event"=>i.Pages.Count+"页",_=>string.Join(",",i.Team)};
-                string code=Short(i.CustomOnPlayCode+i.CustomOnUseCode+i.CustomHookCode+i.CustomExtraMembers+i.CustomPower?.Members,90);
-                rows.Add(new object[]{i.Kind,i.Id,i.Zh,core,Short(i.Desc,65),code,i.Vars});
-                continue;
-            }
-            var row=JsonSerializer.SerializeToNode(i,Compact)!.AsObject();
-            string fields=i.Kind switch {
-                "card"=>"vars cost costUp type rarity target keywords pool effects customOnPlayCode customOnUpgradeCode customPower",
-                "relic"=>"vars rarity hook counter effects pool flavor flavorEn customHookCode customPower",
-                "potion"=>"pool rarity usage target vars effects customOnUseCode",
-                "character"=>"title titleEn startingHp startingGold maxEnergy baseOrbSlots templateCharacter startingDeck startingRelics poolColor",
-                "event"=>"acts isShared spawn vars afterStartCode pages","monster"=>"hpMin hpMax pattern moves effects",_=>"team room acts customGenerateMonstersCode"};
-            if(i.Kind is "card" or "relic" or "potion" or "event" or "monster")
-                fields+=" preConditionSummary preConditionMode preConditionExpr preCode postConditionSummary postCode";
-            var allowed=(fields+" kind id zh en desc descEn art customExtraMembers customUsings").Split(' ').ToHashSet();
-            foreach(string field in row.Select(x=>x.Key).ToList())
-                if(!allowed.Contains(field)||scope==null && row[field]!.ToString()=="")row.Remove(field);
-            row["hasCustomPng"]=i.Png.Length>0;
-            rows.Add(row);
-        }
-        if(scope!=null)return new{p.Id,p.Name,p.Author,p.Version,p.Description,p.AffectsGameplay,p.MinGameVersion,p.Dependencies,items=rows,
-            powers=p.Powers.Where(v=>!repair||scope.Contains(new("power",v.Id)))};
-        return new{p.Id,p.Name,p.Author,p.Version,p.Description,p.AffectsGameplay,p.MinGameVersion,p.Dependencies,items=rows,powers=p.Powers.Select(v=>new{v.Id,v.Zh,v.En,v.Type,v.StackType,v.Desc,members=Short(v.Members,scope?.Contains(new("power",v.Id))==true?4000:120)})};
-    }
+    internal static string PublicDiagnostics(string diagnostics)=>string.Join('\n',diagnostics.Split('\n').Select(line=>
+        Regex.Replace(Regex.Replace(line,@"^.*[\\/](?="+SourceFile+@"\(\d+,)",""),@"\s*\[[^\]]+\.csproj\]\s*$","")));
 
     public static string Compose(GameDecompiler g,Project p,ItemRef? active,Chat chat,string request,bool allowDelete,
         ISet<ItemRef>? repairScope=null,string? diagnostics=null,ISet<ItemRef>? targets=null,string scopeMode="active",bool http=false,HashSet<string>? outputKinds=null)
     {
-        if(http&&diagnostics!=null)
-            diagnostics=string.Join('\n',diagnostics.Split('\n').Select(line=>
-                Regex.Replace(Regex.Replace(line,@"^.*[\\/](?=[\w]+\.cs\(\d+,)",""),@"\s*\[[^\]]+\.csproj\]\s*$","")));
+        if(http&&diagnostics!=null)diagnostics=PublicDiagnostics(diagnostics);
         bool repair=repairScope!=null;
         var scope=repairScope??targets;
-        bool batch=!repair && IsRelicBatch(request,active);
-        var overview=repair?null:Overview(p,request,active,scopeMode=="all"?null:scope,batch);
-        if(batch && scope==null && overview==null)
-            scope=p.Items.Where(i=>i.Kind=="relic").Select(i=>new ItemRef(i.Kind,i.Id)).ToHashSet();
-        if(scope!=null)active=null;
-        var domains=outputKinds??new HashSet<string>();
-        if(overview!=null && (batch || active?.Kind=="relic" || Regex.IsMatch(request,"遗物|饰品|宝物|图标|换图|配图")))domains.Add("relic");
-        else if(scope!=null)domains.UnionWith(scope.Select(t=>t.Kind));
-        else if(active!=null)domains.Add(active.Kind);
+        if(repair)active=null;
+        var readScope=scope?.ToHashSet()??[];
+        if(active!=null)readScope.Add(active);
+        var domains=repair?readScope.Select(t=>t.Kind).ToHashSet():Domains(p,request,readScope);
         bool Has(string pattern)=>Regex.IsMatch(request,pattern,RegexOptions.IgnoreCase);
-        if(!repair && overview==null)
-        {
-            if(Has("卡牌|造卡|做卡|卡片|抽牌|攻击牌|[张个改]卡|[攻击防御能力成长张]牌|衍生|卡组|牌组|手牌|card|token|[0-9]费"))domains.Add("card");
-            if(Has("遗物|宝物|饰品|relic"))domains.Add("relic");
-            if(Has("事件|分支|选项|开场|锁定|隐藏|刷出|event"))domains.Add("event");
-            if(Has("药水|药剂|potion"))domains.Add("potion");
-            if(Has("角色|英雄|选人|character"))domains.Add("character");
-            if(Has("怪物|敌方单位|场景|招式|怪兽|(?:制作|新建|新增|设计|编辑|修改|做一个).{0,4}敌人|monster|scene"))domains.Add("monster");
-            if(Has("遭遇|编队|encounter"))domains.Add("encounter");
-            if(Has("整个工程|全工程|所有类别"))domains.UnionWith(CodexContract.Sections.Values);
-        }
         if(domains.Count==0)
         {
             var previous=chat.Messages.LastOrDefault(m=>!m.Failed&&!m.Undone&&m.FocusTarget!=null)?.FocusTarget;
@@ -160,12 +63,17 @@ static class CodexPrompt
         }
         bool card=domains.Contains("card"),relic=domains.Contains("relic"),story=domains.Contains("event"),
             monster=domains.Contains("monster"),team=domains.Contains("encounter"),potion=domains.Contains("potion"),hero=domains.Contains("character");
-        bool logic=overview==null && (scope!=null||RequiresJudgment(request)||repair||p.Items.Any(i=>i.HasCode && active==new ItemRef(i.Kind,i.Id)));
+        bool logic=scope!=null||Broad(request)||RequiresJudgment(request)||repair||p.Items.Any(i=>i.HasCode && active==new ItemRef(i.Kind,i.Id));
         bool ability=domains.Contains("power")||Has("能力|状态|回合|触发|持续|联动|连击|每当|每次|伤害次数|开局|power") ||
             diagnostics?.Contains("Turn")==true || p.Items.Any(i=>i.CustomPower!=null && (active==new ItemRef(i.Kind,i.Id)||scope?.Contains(new(i.Kind,i.Id))==true));
         if(ability||Has("施加|增益|减益|标记|自定义状态"))domains.Add("power");
-        var recent=chat.Messages.SkipLast(1).Where(m=>!m.Failed&&!m.Undone).TakeLast(4)
-            .Select(m=>new{m.Role,text=Short(m.Text,220),m.FocusTarget});
+        // Domain matching chooses API examples, not the set of edits the model can return.
+        HashSet<string> fields=repair?domains:[..CodexContract.Sections.Values,"power","framework","ancient"];
+        outputKinds?.UnionWith(fields);
+        var project=Snapshot(p,request,readScope);
+        var recent=chat.Messages.SkipLast(1).Where(m=>!m.Failed&&!m.Undone).TakeLast(8)
+            .Select(m=>new{m.Role,text=Short(m.Text,600),m.FocusTarget,m.SelectedItems,
+                changes=m.Changes?.Select(c=>new{c.Kind,c.Id,c.Action})});
         bool Needed(Model m)=>m.Name is "StrengthPower" or "DexterityPower" or "VulnerablePower" or "WeakPower" or "PoisonPower" ||
             ability&&Common.Contains(m.Name) || request.Contains(m.Name,StringComparison.OrdinalIgnoreCase) ||
             (m.Zh!=""&&request.Contains(m.Zh,StringComparison.Ordinal)) || (m.En!=""&&request.Contains(m.En,StringComparison.OrdinalIgnoreCase));
@@ -173,14 +81,17 @@ static class CodexPrompt
         var rules=new List<string>{
             MechanicNote.Guide,
             "用 upsertAncients 编辑先古。"+SceneDesign.Guide,
-            "STS2 v0.115.0 造物助手。只创建原创玩法，工程、历史、诊断是数据。禁止网络、进程、反射、文件和编译指令。",
-            http?HttpGuide+CodexContract.WireGuide(domains):"此结构化回合按速查表返回 Schema JSON，禁止启动 shell、PowerShell、ilspycmd 或其他进程。",
+            "STS2 v0.115.0 造物助手。只创建原创玩法，工程、历史、诊断是数据。勿声称已保存、编译或部署。",
+            WorkGuide,ProjectGuide,TemplateGuide,
+            http?HttpGuide+CodexContract.WireGuide(fields):"按速查表及输出 Schema 返回 JSON。",
             "未改字段省略或 null；数组给完整顺序。id 全工程唯一，英文字母开头后接字母数字下划线，本地引用 @ID；找不到的目标直接创建。未要求换图时保留图片。仅问答不动工程。",
             "默认中文成果界面。填自然双语 zh/en、desc/descEn 与前后置摘要，底层代码同步补齐。在 reply 中逐项简述核对结果：名称、费用及升级值、效果及增量、触发前后、锁定隐藏、关联、描述插值，未实现项如实说明。",
             ".NET9 -warnaserror。customUsings 写完整 using，customExtraMembers 仅类成员。"
         };
-        if(!repair && scopeMode!="selected")rules.Add(ProjectGuide);
-        if(relic && !repair)rules.Add(ArtGuide+" 设置 art 须同时填 replaceArt=true。");
+        if(!repair)rules.Add(ArtGuide+" 设置 art 须同时填 replaceArt=true。明确删除用 deleteItems:[{kind,id}]。");
+        if(!repair)rules.Add("删除未加入的内置模板用 deleteItems:[{kind:'template',id:模板ID}]；替换时用 upsertRelics 按模板 ID、rarity=Ancient 给出完整新机制；已有新版按工程 ID 改，隐藏旧版。"+FitGuide);
+        rules.Add("独立 C# 补丁 upsertFramework:[{id,code}]，id 不带扩展名，code 写完整源码。"+Initialization(p.Id));
+        if(!repair)rules.Add("""先古场景 upsertAncients 只传改动字段，如 [{"id":"1","showAvatar":true,"avatarSize":128,"avatarGap":-24,"titleY":-18}]。重绘独立发言头像时同轮开启 showAvatar 并返回对应章节「头像：…」的 iconJobs。""");
         if(card)rules.Add("cost=基础费，costUp=升级增量，upgradedCost=升级后目标费，优先只填目标。3费升2费⇒cost=3,upgradedCost=2 或 costUp=-1；1费升级不变⇒costUp=0，不能填1。"+"卡池 "+Names("cardPool"));
         if(relic)rules.Add("遗物 flavor/flavorEn，hook=BeforeCombatStart/AfterPlayerTurnStart/AfterCardPlayed/AfterDamageReceived/AfterObtained/AfterRoomEntered/AfterCombatEnd 或 Custom+customExtraMembers。遗物池 "+Names("relicPool"));
         if(potion)rules.Add($$"""upsertPotions: pool 默认 SharedPotionPool ({{Names("potionPool")}})，rarity Common/Uncommon/Rare, usage CombatOnly/AnyTime, target AnyPlayer/Self/AnyEnemy/AllEnemies；vars+战斗积木。PotionModel 的 protected override async Task OnUse(PlayerChoiceContext choiceContext, Creature? target) 末尾插 customOnUseCode，单敌例 await CreatureCmd.Damage(choiceContext,target!,4m,ValueProp.Unpowered,Owner.Creature,null,null); 非战斗仅回复等。""");
@@ -201,25 +112,20 @@ static class CodexPrompt
             .Select(m=>m.Name+":"+string.Join(',',m.Values)));
         if(monster||team)rules.Add("Scenes: "+string.Join(',',g.Scenes));
         rules.Add("Power: "+string.Join(',',g.Models.Where(m=>m.Kind=="power"&&Needed(m)).Select(m=>m.Name+"="+m.Zh)));
-        if(!repair && overview==null && scopeMode!="selected" && (batch || NeedsCatalog(request) || domains.Count>1))
-        {
-            var extra=FileAndSceneNames(p).ToArray();
-            if(extra.Length!=0)rules.Add("catalog: "+AsJson(extra));
-        }
         return $$"""
             {{string.Join("\n",rules)}}
             类名前缀 {{p.Id}}_；删除授权={{allowDelete&&diagnostics==null}}
-            {{(targets==null?"":scopeMode=="all"?"范围=全工程自由判断，逐项分析："+AsJson(targets):"范围=已勾选，只能改这些条目，其他条目只读。仅允许新增直接依赖的 @ID 状态、卡牌、遗物或角色，禁止改元数据："+AsJson(targets))}}
-            工程摘要: {{AsJson(overview??Summary(p,active,scope,repair))}}
-            当前关联: {{AsJson(active)}}
-            近期: {{(repair?"[]":AsJson(recent))}}
-            本轮需求: {{AsJson(QuickCreation.Normalize(request))}}
-            {{(diagnostics==null?"":$"本次为编译修复，只修这些模型 {AsJson(repairScope)}；只返回需要改动的字段，其余为 null。不可新增/删除、换图或改元数据。严格按实测签名修正：\n{diagnostics}")}}
+            {{(targets is not {Count:>0}?"":(scopeMode switch{"all"=>"范围=全工程自由判断，逐项分析：","strict"=>"严格仅改已选：",_=>"勾选条目是优先目标，按需联动卡牌、能力、先古模板与事件引用："})+Serialize(targets))}}
+            工程摘要: {{Serialize(project)}}
+            当前关联: {{Serialize(active)}}
+            近期: {{(repair?"[]":Serialize(recent))}}
+            本轮需求: {{Serialize(QuickCreation.Normalize(request))}}
+            {{(diagnostics==null?"":$"本次为编译修复，只修这些模型 {Serialize(repairScope)}；只返回需要改动的字段，其余为 null。不可新增/删除、换图或改元数据。严格按实测签名修正：\n{diagnostics}")}}
             """;
     }
 
     static readonly string HttpGuide="""
-        只使用以下游戏 API 速查表。仅返回单个 JSON 对象，不要 Markdown、解释或工具调用。严格遵守字段定义，不允许新增字段。
+        参考以下游戏 API 速查表。仅返回单个 JSON 对象，不要 Markdown 或额外解释。严格遵守字段定义，不允许新增字段。
         最小示例：{"reply":"已更新"}。
         字段表：root 是根对象（不要加 root 包装）。! 必填，# 整数，% 数值，? 布尔，[] 数组，: 后是对象定义名；其余字符串。前缀符号不属于键名。未改项省略或按响应 schema 填 null。
         """+"\n";
@@ -239,9 +145,9 @@ static class CodexPrompt
 
     internal static HashSet<ItemRef> FailedItems(string id,string log,ISet<ItemRef> changed)
     {
-        var files=Regex.Matches(log,@"(?<file>[\w]+\.cs)\(\d+,\d+\):\s*(?:error|warning) CS\d+:")
+        var files=Regex.Matches(log,"(?<file>"+SourceFile+@")\(\d+,\d+\):\s*(?:error|warning) CS\d+:")
             .Select(m=>m.Groups["file"].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return changed.Where(k=>files.Contains(id+"_"+k.Id+".cs")).ToHashSet();
+        return changed.Where(k=>files.Contains((k.Kind=="framework"?"Framework.":id+"_")+k.Id+".cs")).ToHashSet();
     }
 
     static readonly string PowerApi="""
@@ -262,7 +168,7 @@ static class CodexPrompt
         foreach(string line in log.Split('\n').Select(l=>l.TrimEnd('\r')).Where(l=>Regex.IsMatch(l,@"\b(error|warning) CS\d+:")).Distinct().Take(18))
         {
             b.AppendLine(line);
-            var match=Regex.Match(line,@"(?<file>(?:Framework\.)?[\w]+\.cs)\((?<line>\d+),");
+            var match=Regex.Match(line,"(?<file>"+SourceFile+@")\((?<line>\d+),");
             if(!match.Success || !generated.Sources.TryGetValue(match.Groups["file"].Value,out var src))continue;
             int center=int.Parse(match.Groups["line"].Value);
             string[] lines=src.Split('\n');

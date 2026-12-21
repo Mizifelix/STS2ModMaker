@@ -34,7 +34,7 @@ static partial class Smoke
         async Task<JsonElement> Call(string route,object body)=>Decode<JsonElement>(await call("codex/tasks/"+route,body));
         for(int n=0;n<5;n++)
         {
-            var reply=await Call("send",new{project.Id,thread="",project,mode="chat",page="overview",text="保持运行",
+            var reply=await Call("send",new{project.Id,thread="",project,mode="direct",page="overview",text="保持运行",
                 focus=(ItemRef?)null,selected=Array.Empty<ItemRef>(),allowDelete=false});
             tasks.Add((reply.GetProperty("thread").GetString()!,reply.GetProperty("turn").GetString()!));
         }
@@ -54,7 +54,7 @@ static partial class Smoke
         await Check(4,1);
         async Task<StudioTurn> Draft(string text)
         {
-            var reply=await Call("send",new{project.Id,thread="",project,mode="instant",page="card",text,
+            var reply=await Call("send",new{project.Id,thread="",project=Decode<Project>(await call("load",new{project.Id})),mode="instant",page="card",text,
                 focus=new ItemRef("card","Beacon"),selected=Array.Empty<ItemRef>(),allowDelete=false});
             var thread=reply.GetProperty("thread").GetString();
             for(int n=0;n<60;n++)
@@ -66,7 +66,7 @@ static partial class Smoke
             }
             throw new InvalidDataException("极速草稿被模型队列阻塞");
         }
-        Test(await Draft("把这张牌改为2费") is {State:"pending",Local:true,Tokens:0,Built:false},"多任务 满载时本地改费仍可用");
+        Test(await Draft("把这张牌改为2费") is {State:"applied",Local:true,Tokens:0,Built:false},"多任务 满载时本地改费仍可用");
         Test(await Draft("请分析新机制") is {State:"failed",Local:true,Tokens:0,Edits.Length:0},"多任务 极速草稿未识别不会转给模型");
         foreach(var task in tasks)
             await Call("stop",new{project.Id,task.Thread,task.Turn});

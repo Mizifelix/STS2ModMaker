@@ -14,21 +14,25 @@ window.imageDesk=(()=>{
  function asFile(png){
   return new File([Uint8Array.from(atob(png),v=>v.charCodeAt(0))],'workshop.png',{type:'image/png'})
  }
- async function normalize(blob,review=false){
+ async function normalize(blob){
   if(!blob||!blob.size||blob.size>24*1024*1024)throw Error('图片不能为空或超过 24 MiB。');
-  if(!/^image\/(png|jpeg|webp|bmp|gif)$/i.test(blob.type))throw Error('可粘贴 PNG、JPG、WebP、BMP 或 GIF 首帧。');
-  if(!review&&blob.type==='image/png')return ancientStudio.readPng([blob]);
+  if(!/^image\/(png|jpe?g|webp|(?:x-ms-)?bmp|gif)$/i.test(blob.type)&&!/\.(png|jpe?g|webp|bmp|gif)$/i.test(blob.name))
+   throw Error('支持 PNG、JPG、WebP、BMP 或 GIF 首帧。');
+  if(blob.type==='image/png')return ancientStudio.readPng([blob]);
   const img=await createImageBitmap(blob);
   try{
-   const limit=review?1536:4096;
-   if(!review&&Math.max(img.width,img.height)>limit)throw Error('原图超过 4096 像素，请先缩小。');
-   const scale=Math.min(1,limit/Math.max(img.width,img.height));
+   if(Math.max(img.width,img.height)>4096)throw Error('原图超过 4096 像素，请先缩小。');
    const c=document.createElement('canvas');
-   c.width=Math.max(1,Math.round(scale*img.width));c.height=Math.max(1,Math.round(scale*img.height));
+   c.width=img.width;c.height=img.height;
    const g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(img,0,0,c.width,c.height);
    const png=await new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(Error('无法转换为 PNG。')),'image/png'));
    return ancientStudio.readPng([png])
   }finally{img.close()}
+ }
+ function dimensions(png){
+  const header=atob(png.slice(0,32));
+  const size=offset=>header.charCodeAt(offset)*256+header.charCodeAt(offset+1);
+  return size(18)+' × '+size(22)
  }
  function owned(project){
   const rows=[];
@@ -156,7 +160,7 @@ window.imageDesk=(()=>{
     apply:row=>addFrames([asFile(row.png)])})
   }
   if(anchor?.apply)dests.unshift(anchor);
-  let dest=anchor==='chat'?null:anchor==='item'?dests.find(v=>v.kind):targets.get(anchor)||dests[0];
+  let dest=anchor==='assistant'?null:anchor==='item'?dests.find(v=>v.kind):targets.get(anchor)||dests[0];
   const project=p,s=session={serial:0,project:owned(p),dest,tab:'project',count:0};
   dialog.innerHTML=`
    <header><strong>图片库</strong><button id="imProject" aria-pressed="true">当前工程</button><button id="imGame" aria-pressed="false">游戏素材</button>
@@ -175,9 +179,9 @@ window.imageDesk=(()=>{
     <div class="imStatus" role="status">工程图片可复用；游戏素材只引用同类型的原路径。</div>
     <div class="imTools"><select id="imDest" aria-label="本地替换目标"><option value="-1">仅查看 · 不替换</option>${dests.map((d,i)=>'<option value="'+i+'">'+H(d.name)+'</option>').join('')}</select>
      <button id="imApply" disabled>本地使用</button></div>
-    <div class="imTools"><select id="imAim" aria-label="看图任务"><option value="0">仅分析图片</option>${[1,2,3].map(n=>'<option value="'+n+'">第'+n+'章 · AI 排版与配色</option>').join('')}</select>
+    <div class="imTools"><select id="imAim" aria-label="看图任务"><option value="0">交给助手处理</option>${[1,2,3].map(n=>'<option value="'+n+'">第'+n+'章 · AI 排版与配色</option>').join('')}</select>
      <button id="imAnalyze" disabled>附给助手</button></div>
-    <small>仅附上所选预览，发送前再确认。先古排版仅在本机给开场分页并改底色、字色，不改原图或台词用字。</small>
+    <small>加入助手输入框后可继续附图。直接换图在本机处理，复杂需求随图片发送至当前模型。</small>
    </section></div>`;
   q('#imDest').value=String(dests.indexOf(dest));
   q('#imDest').onchange=e=>{s.dest=dests[+e.target.value];if(s.row)choose(s.row)};
@@ -212,7 +216,7 @@ window.imageDesk=(()=>{
   q('#imAnalyze').onclick=async e=>{
    const row=s.row,act=+q('#imAim').value,btn=e.currentTarget;btn.disabled=true;
    try{
-    const png=await normalize(asFile(row.png),true);
+    const png=row.png;
     if(session!==s||!dialog.open||s.row!==row)return;
     if(p!==project)throw Error('工程已切换，请重新选图。');
     if(taskDesk.attachPhoto(png,row.name,act)){dialog.close();document.querySelector('#taskPrompt').focus()}
@@ -229,10 +233,10 @@ window.imageDesk=(()=>{
   if(!file)return;
   e.preventDefault();
   if(dialog.open)receive(file).catch(showError);
-  else open(e.target.closest?.('#assistant,#taskPrompt')?'chat':null,file)
+  else open(null,file)
  });
  function arrange(scene){
-  open('chat');
+  open('assistant');
   q('#imAim').value=String(scene.act);
   const png=scene.dialogueBox||scene.background||scene.portrait;
   if(png)choose({name:'第'+scene.act+'章 · '+(scene.dialogueBox?'对话框':scene.background?'背景':'立绘'),png});
@@ -251,7 +255,7 @@ window.imageDesk=(()=>{
   const line=field('dialogue',scene?.dialogue||'').split('\n').find(v=>v.trim())||'与你相遇，是这段旅途的开始。';
   return '<div class="imSwatch" style="background:'+bg+';color:'+fg+'">'+H(line)+'</div><small>第'+H(id)+'章 · 纯色样张，未叠加底图和透明度</small>'
  }
- return {open,bind,asFile,arrange,swatch}
+ return {open,bind,asFile,normalize,dimensions,arrange,swatch}
 })();
 
  // Fit the actual WebView font in the available rectangle, without mutating any project fields.
@@ -265,7 +269,7 @@ window.imageDesk=(()=>{
    if(!el.clientWidth||!el.textContent||!overflow(el))return;
    el.style.letterSpacing='0';
    if(!overflow(el))return;
-   if(el.matches('.rules,#scenePreviewLine'))el.style.lineHeight='1.32';
+   if(el.matches('.rules'))el.style.lineHeight='1.32';
    if(!overflow(el))return;
    let lo=min,hi=Math.floor(parseFloat(getComputedStyle(el).fontSize));
    while(lo<hi){
@@ -279,15 +283,13 @@ window.imageDesk=(()=>{
    if(!root.clientWidth)return;
    if(root.id==='scenePreview'){
     const line=root.querySelector('#scenePreviewLine'),name=root.querySelector('#scenePreviewName'),sub=root.querySelector('#scenePreviewSubtitle');
-    const banner=root.querySelector('.as-banner'),bubble=root.querySelector('.as-bubble');
-    fit(name,11);fit(sub,10);
-    const gap=Math.max(0,Math.ceil(banner.getBoundingClientRect().height)+4);
-    bubble.style.bottom='max(31%,'+gap+'px)';
-    line.style.maxHeight=Math.max(16,Math.floor(root.clientHeight*.35))+'px';
-    fit(line,10);
-    const words=[name,sub,line].filter(el=>el.clientWidth&&overflow(el)).map(el=>el.textContent).join('\n');
+    // Stage measurements belong to the exported 1920×1080 design. Never shrink its fonts to fit.
+    const long=line.clientHeight>378;
+    const words=[name,sub,line].filter(el=>el.clientWidth&&(overflow(el)||el===line&&long)).map(el=>el.textContent).join('\n');
     const full=root.nextElementSibling;
     full.hidden=!words;
+    const hint=long?'长对白可能遮住标题，开场可换行分页 · 展开完整文字':'展开完整文字';
+    if(full.firstElementChild.textContent!==hint)full.firstElementChild.textContent=hint;
     if(full.lastElementChild.textContent!==words)full.lastElementChild.textContent=words;
    }else{
     for(const el of root.querySelectorAll('.title,.type,.keys,.rules')){
@@ -301,9 +303,16 @@ window.imageDesk=(()=>{
    if(pending)return;
    pending=requestAnimationFrame(()=>{
     pending=0;
-    for(const root of observed)if(!root.isConnected){sizes.unobserve(root);observed.delete(root)}
+    for(const root of observed)if(!root.isConnected){
+     sizes.unobserve(root);
+     if(root.id==='scenePreview')sizes.unobserve(root.querySelector('#scenePreviewLine'));
+     observed.delete(root)
+    }
     for(const root of document.querySelectorAll(selector)){
-     if(!observed.has(root)){observed.add(root);sizes.observe(root)}
+     if(!observed.has(root)){
+      observed.add(root);sizes.observe(root);
+      if(root.id==='scenePreview')sizes.observe(root.querySelector('#scenePreviewLine'))
+     }
      layout(root)
     }
    })

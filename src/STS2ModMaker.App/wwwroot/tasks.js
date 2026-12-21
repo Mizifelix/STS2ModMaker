@@ -1,264 +1,355 @@
 'use strict';
 window.taskDesk=(()=>{
  const panel=$('#assistant'),flow=$('#taskFlow'),list=$('#taskList'),desk=$('#taskDesk');
- const mode=$('#taskMode'),prompt=$('#taskPrompt'),remove=$('#taskDelete'),only=$('#taskSelected');
+ const prompt=$('#taskPrompt'),menu=$('#taskMenu'),tools=$('#taskTools'),strict=$('#taskStrict'),sendButton=$('#taskSend');
+ const fastRetry=$('#taskFastRetry'),clock=aiRunClock($('#taskElapsed'));
+ const autoDeploy=$('#taskAutoDeploy');
  const stateLabel={running:'进行中',pending:'待应用',applied:'已写入',undone:'已撤销',failed:'未完成',stopped:'已停止',discarded:'已放弃',answered:'已答复'};
- const modes={ancient:'先古预览',instant:'极速草稿',chat:'只聊天',direct:'直接修改',review:'先预览'};
- const ideas=[
-  ['chat','讨论平衡','根据当前工程分析这张牌的费用、升级收益和搭配，只讨论，不修改。'],
-  ['instant','改当前卡牌 · 0 token','把这张牌改为2费，升级后1费'],
-  ['instant','批量造物 · 0 token','新增卡 霜斩 1费 造成8点伤害 获得4点格挡 抽1张牌\n新增事件 雨巷 获得30金币或离开'],
-  ['review','批量绘制遗物图标','请为全部遗物分别生成原创图标，按名称和效果设计，透明背景，统一手绘风格。'],
-  ['review','写共用框架','新增共用框架 CombatRules，封装一个按层数计算格挡的纯函数，给出卡牌调用示例。']
- ];
- const drafts=new Map(),autos=new Set();
- const active=()=>panel.classList.contains('taskView');
- const expanded=()=>panel.dataset.expanded==='true'&&!panel.classList.contains('mini');
+ const modes={ancient:'先古预览',instant:'仅本地',direct:'全权工作模式',review:'先预览'};
+ const drafts=new Map(),autos=new Map(),turnImages=new Map();
  const call=(route,data={})=>api('codex/tasks/'+route,{id:bound,thread,...data});
- const button=(action,label,cls='thin')=>'<button class="'+cls+'" data-task="'+H(action)+'">'+H(label)+'</button>';
- let pin='',attachments=[],reading=false;
+ let pin='',attachments=[],reading=false,sendAfterRead=false;
  const pinned=()=>p.items.find(i=>i.id===pin&&i.kind==='relic');
- const focus=()=>pinned()?{kind:'relic',id:pin}:activeFramework()?{kind:'framework',id:activeFramework()}:kinds.includes(page)&&current()?{kind:page,id:current().id}:null;
- const lanes=new Map();
- let lane=0,work=[],writing=false;
- const key=()=>bound+'/'+(thread||'draft-'+lane);
- function switchProject(id){
-  if(!lanes.has(id))lanes.set(id,Array.from({length:4},()=>({id:'',focus:null})));
-  work=lanes.get(id);lane=0;thread=work[0].id
- }
- function nextLane(){
-  const free=work.findIndex((l,n)=>n!==lane&&!l.id&&!drafts.get(bound+'/draft-'+n)?.text&&!drafts.get(bound+'/draft-'+n)?.attachments.length);
-  return free<0?(lane+1)%4:free
- }
- function drawLanes(){
-  $('#taskLanes').innerHTML=work.map((l,n)=>{
-   const entry=data.list.find(t=>t.thread===l.id),draft=drafts.get(bound+'/draft-'+n)?.text;
-   const title=entry?.title||draft||'新任务';
-   const state=entry?.state==='running'?(entry.seconds||0)+'s':entry?stateLabel[entry.state]:draft?'草稿':'空闲';
-   return '<button data-task="lane:'+n+'" data-phase="'+H(entry?.state||'')+'" title="Ctrl+'+(n+1)+' · '+H(title)+'" aria-pressed="'+(lane===n)+'">'+(n+1)+' · '+H(state)+'　'+H(title)+'</button>'
-  }).join('')
- }
- let bound='',thread='',reference=null,data=null,timer,serial=0,sending=false,committing=false,loading=false,started=false;
- $('#taskBrand').insertAdjacentHTML('afterbegin',icon('spark'));
+ const focus=()=>pinned()?{kind:'relic',id:pin}:activeFramework()?{kind:'framework',id:activeFramework()}:kinds.includes(page)&&current()?{kind:page,id:current().id}:page==='ancients'?{kind:'ancient',id:String(ancientHall.act)}:null;
+ let bound='',thread='',mode='direct',reference=null,data=null,timer,serial=0;
+ let sending=false,committing=false,receiving=false,writing=false,loading=false,quickUntil=0;
  const row=()=>data?.list.find(t=>t.thread===thread);
- function stash(){drafts.set(key(),{text:prompt.value,mode:mode.value,reference,selected:only.checked,pin,attachments})}
+ const key=()=>bound+'/'+thread;
+ const selected=()=>pin?[pinned()].filter(Boolean):mode==='ancient'?[]:chosen();
+ const canRetry=t=>!t.local&&(!t.hadPhoto||turnImages.has(t.key));
+ function rememberImages(res,files){
+  if(!files.length)return;
+  turnImages.set(res.turn,{thread:res.thread,files});
+  if(turnImages.size>8)turnImages.delete(turnImages.keys().next().value)
+ }
+ function stash(){drafts.set(key(),{text:prompt.value,mode,reference,pin,attachments})}
  function restore(){
-  const draft=drafts.get(key());
-  pin=draft?.pin||'';attachments=draft?.attachments||[];
-  reference=draft?.reference||null;only.checked=!!draft?.selected;
-  prompt.value=draft?.text||'';mode.value=draft?.mode||data?.list.find(t=>t.thread===thread)?.mode||'direct';
-  remove.checked=false
+  const d=drafts.get(key());
+  prompt.value=d?.text||'';mode=d?.mode||'direct';reference=d?.reference||null;
+  pin=d?.pin||'';attachments=d?.attachments||[]
  }
  function context(){
-  const ref=focus(),count=chosen().length;
-  if(!count)only.checked=false;
-  $('#taskSelectedLabel').hidden=!count;
-  $('#taskDeleteLabel').hidden=['instant','chat','ancient'].includes(mode.value);
-  if($('#taskDeleteLabel').hidden)remove.checked=false;
+  const task=row(),running=task?.state==='running',count=selected().length;
+  const chip=$('#taskContext'),ref=$('#taskReference');
+  chip.textContent=pin?(pinned()?.zh||'对象已移除'):count?'已选 '+count+' 项 ×':'全工程';
+  chip.title=pin||count?(strict.checked?'严格仅改已选，点击清空选择':'优先处理这些条目，可联动修改。点击清空选择'):'自动读取全工程 · '+p.name;
+  chip.disabled=!pin&&!count;
+  ref.hidden=!reference;
+  if(reference){ref.textContent='参考 · '+(reference.zh||reference.name)+' ×';ref.title=reference.full}
   refreshMedia();
-  const title=pin?'锁定 · '+(pinned()?.zh||'对象已移除'):only.checked?'限定 '+count+' 项':!ref?'全工程 · '+p.name:'全工程 · '+(ref.kind==='framework'?frameworkFile(ref.id):labels[ref.kind]+' · '+(current().zh||ref.id));
-  $('#taskContext').textContent=title;
-  $('#taskContext').title=pin?'点击解除本栏的先古目标':title+(only.checked?'':' · 当前焦点作为上下文，允许跨条目协作');
-  const task=row(),running=task?.state==='running',pending=task?.state==='pending';
-  $('#taskReference').hidden=!reference;
-  if(reference){$('#taskReference').textContent='参考 · '+(reference.zh||reference.name)+' ×';$('#taskReference').title=reference.full+' · 点击取消关联'}
-  const note=mode.value==='ancient'?'本地预览 · 每章独立抽 3 · 仅明确应用后写入':running?'并行发送将另开任务':pending?'本轮待应用，发送将另开任务':mode.value==='instant'?'仅本地 · 0 token · 写入后请手动构建':mode.value==='chat'?'只回答，不改工程':mode.value==='review'?'检查差异后再写入':'本地优先 · 复杂任务交给 Codex';
-  $('#taskNote').textContent=note;$('#taskNote').title=note;
-  $('#taskSend').textContent=running||pending?'并行发送 ↑':'发送 ↑';
-  $('#taskSend').disabled=loading||sending||reading||!data;
-  $('#taskStop').hidden=!running;
-  $('#taskNew').disabled=sending;
-  $('#taskFold').textContent=expanded()?'收起任务 ↓':'展开任务 ↑';
-  $('#taskOpen').setAttribute('aria-pressed',String(active()));
+  for(const radio of menu.querySelectorAll('[name=taskMode]'))radio.checked=radio.value===mode;
+  tools.parentElement.hidden=!data?.cli;
+  $('#taskMore').textContent=mode!=='direct'?modes[mode]+' ▾':tools.checked&&data?.cli?'工具开启 ▾':'更多 ▾';
+  const hint=$('#taskHint'),provider=data?.cli?'本机 Codex':data?.profileName;
+  hint.textContent=reading?'正在读取图片…':attachments.length?attachments.length+'/6 张 · '+(mode==='instant'?'仅本地处理':'复杂请求将附图发给 '+(provider||'当前方案')+' · '+(data?aiModelName(data):'')):
+   mode==='ancient'?'分章预览 · 应用后写入工程':'Ctrl+K 聚焦　 Shift+Enter 换行';
+  hint.title=hint.textContent;
+  $('#taskProgress').hidden=!running;
+  clock(running?task:null);
+  fastRetry.hidden=!running||!canRetry(task)||(task.effort==='low'&&!task.localTools)||task.profileId!==data.profileId||!aiReasoning(data.protocol);
+  const phase=$('#taskPhase');
+  if(running&&phase.textContent!==task.phase)phase.textContent=phase.title=task.phase;
+  sendButton.textContent=running?'■ 停止':'✦ 发送';
+  sendButton.classList.toggle('stop',running);
+  sendButton.disabled=fastRetry.disabled=loading||sending||(!running&&reading)||committing||!data;
+  $('#taskNew').disabled=$('#taskClear').disabled=sending||committing;
+  $('#taskFold').textContent=panel.classList.contains('mini')?'展开':'收起';
+  $('#aiToggle')?.setAttribute('aria-expanded',panel.dataset.expanded);
+  autoDeploy.disabled=!data||loading||sending||committing||data.list.some(t=>t.state==='running')||autoDeploy.hasAttribute('aria-busy');
+  autoDeploy.setAttribute('aria-pressed',String(!!data?.autoDeploy));
   if(!data)return;
-  const pendingCount=data.list.filter(t=>t.state==='pending').length;
-  $('#taskCount').textContent=data.running+' / '+data.limit+' 运行中'+(data.queued?' · 排队 '+data.queued:'')+(pendingCount?' · 待应用 '+pendingCount:'');
-  $('#taskModel').textContent=aiModelName(data)+' · '+data.reasoningEffort+' ⚙';
-  $('#taskOpen').innerHTML=icon('spark')+'Codex 多任务'+(data.running?' · '+data.running:'')
+  const model=$('#taskModel');
+  model.textContent=(aiEffortName[data.reasoningEffort]||'默认')+' · '+aiModelName(data)+' ⚙';
+  model.title=model.textContent+(aiSlowEffort(data.reasoningEffort)?' · 深度档位较慢，日常推荐极速或均衡':' · 连接与模型设置');
+  $('#taskHistory').textContent='历史对话'+(data.running?' · '+data.running:'')+' ▾'
  }
- function renderTurns(){
-  const turns=data.turns;
-  if(!turns.length){
-   delete flow.dataset.rendered;
-   flow.innerHTML='<h3>想先做哪一部分？</h3><small>每个任务单独记住对话。极速草稿仅用本地规则；调用 Codex 时按需提供相关工程文本。素材附图只在本地使用，不传给模型。</small>'+
-     '<div class="ideas">'+ideas.map(([m,title],i)=>button('idea:'+i,title)).join('')+'</div><small>Enter 发送　Shift+Enter 换行　Ctrl+J 新任务</small>';return
-  }
-  const stamp=thread+turns.length+turns.map(t=>t.state).join() +row().phase+row().seconds;
-  if(flow.dataset.rendered===stamp)return;
-  const html=turns.map((t,n)=>{
-   const running=t.state==='running',pending=t.state==='pending';
-   const reply=running?row().phase+' · '+(row().seconds||0)+' 秒':t.reply;
-   const meta=[modes[t.mode],t.focus?.id,t.local?'本地规则':t.model,t.tokens!=null?t.tokens.toLocaleString()+' token':'',t.ms?(t.ms<1000?t.ms+' ms':(t.ms/1000).toFixed(1)+' 秒'):'',t.repairs?'修复 '+t.repairs+' 次':'',t.built?'编译通过':t.edits.length?'未编译':''].filter(Boolean).join(' · ');
-   const detail=t.edits.map((e,i)=>{
-    const label=e.id+' · '+({'$add':'新增','$delete':'删除',code:'框架源码'}[e.field]||e.field);
-    const val=JSON.parse(e.value);
-    const old=e.kind==='project'?p:e.kind==='power'?p.powers.find(x=>x.id===e.id):p.items.find(x=>x.kind===e.kind&&x.id===e.id);
-    const before=e.field==='png'?(old?.png?'已设图标':'未设图标'):e.kind==='framework'?p.framework[e.id]:old?.[e.field];
-    const show=v=>H(typeof v==='string'?v:JSON.stringify(v,(k,x)=>['png','portrait','background','dialogueBox','avatar'].includes(k)&&x?'[图片]':x,2));
-    return '<div class="row">'+(e.field!=='$delete'&&t.state==='applied'?button('jump:'+n+':'+i,label):'<small>'+H(label)+'</small>')+'</div>'+
-           (e.field==='$delete'?'':(pending&&before!==undefined?'<small>当前</small><pre>'+show(before)+'</pre><small>建议</small>':'')+'<pre>'+show(val)+'</pre>')
-   }).join('');
-   const preview=pending&&t.edits.some(e=>e.field==='png'||e.field.startsWith('motion.')||/^ancientScenes\.\d+\.(portrait|avatar|background|dialogueBox)$/.test(e.field))?'<div class="iconPreview" data-icons="'+H(t.key)+'"></div>':'';
-   const acts=pending?button('apply:'+n,'应用到画面','thin primary')+button('discard:'+n,'放弃') :
-     t.state==='applied'?button('undo:'+n,'撤销本轮')+button('jump:'+n+':0','查看改动') :
-     ['failed','stopped','discarded'].includes(t.state)?button('retry:'+n,'取回需求'):'';
-   return '<article class="aiMessage user"><div class="reply"><p>'+H(t.text)+'</p></div></article>'+
-    '<article class="aiMessage '+t.state+'"><b class="speaker">'+(t.local?'本地':'Codex')+'</b><div class="reply"><p>'+H(reply)+'</p>'+(pending?imageDesk.swatch(t):'')+preview+
-    (detail?'<details><summary>'+t.edits.length+' 处变更 · 查看内容</summary>'+detail+'</details>':'')+
-    '<div class="aiActions"><span class="'+t.state+'">'+stateLabel[t.state]+'</span><small>'+H(meta)+'</small>'+acts+'</div></div></article>'
+ function details(t){
+  const edits=t.edits.map(e=>{
+   const value=JSON.parse(e.value);
+   return {...e,value:e.field==='png'||e.field?.startsWith('motion.')||/^ancientScenes\.\d+\.(portrait|avatar|background|dialogueBox)$/.test(e.field)?'[媒体]':value}
+  });
+  const diff=JSON.stringify(edits,(k,v)=>['png','portrait','background','dialogueBox','avatar'].includes(k)&&v?'[图片]':v,2);
+  return '<details><summary>查看细节 · '+edits.length+' 处修改</summary><pre>'+H(diff)+'</pre></details>'
+ }
+ function chapter(n){return '第'+'一二三'[n-1]+'章'}
+ function renderTurn(t,n){
+  const pending=t.state==='pending',applied=t.state==='applied',running=t.state==='running';
+  const meta=[stateLabel[t.state],t.ms?(t.ms<1000?t.ms+' ms':(t.ms/1000).toFixed(1)+' 秒'):'',t.repairs?'修复 '+t.repairs+' 次':'',t.built?'编译通过':''].filter(Boolean).join(' · ');
+  const seen=new Set();
+  const badges=t.edits.map((e,i)=>{
+   const scene=/^ancientScenes\.([123])\.(.+)$/.exec(e.field);
+   const act=scene?.[1]||(e.kind==='ancient'?e.id:'');
+   const label=act?chapter(act)+' · '+(live.labelsFor[scene?.[2]||e.field]||'先古设置'):'';
+   const id=label||e.kind+'/'+e.id;
+   if(seen.has(id))return '';
+   seen.add(id);
+   const item=e.kind==='template'?db.ancientTemplates.find(x=>x.id===e.id):p.items.find(x=>x.kind===e.kind&&x.id===e.id);
+   return '<button data-jump="'+i+'" title="'+H(e.id)+'">'+H(({'$add':'新增 · ','$delete':'删除 · '}[e.field]||'')+(label||item?.zh||e.id||'工程'))+'</button>'
   }).join('');
-  flow.innerHTML=html;flow.dataset.rendered=stamp;flow.scrollTop=flow.scrollHeight;
-  const tray=flow.querySelector('[data-icons]');
-  if(tray)call('iconPreview',{turn:tray.dataset.icons}).then(icons=>{
-   if(!tray.isConnected)return;
-   tray.innerHTML=icons.map(i=>'<figure><img src="data:image/png;base64,'+H(i.png)+'" alt="'+H(i.name)+'"><figcaption>'+H(i.name)+'</figcaption></figure>').join('')
-  }).catch(e=>{if(tray.isConnected)report(e)})
+  const preview=(applied||pending||t.state==='undone')&&t.edits.some(e=>['png','$add'].includes(e.field)||e.field.startsWith('motion.')||/^ancientScenes\.\d+\.(portrait|avatar|background|dialogueBox)$/.test(e.field))?'<div data-icons="'+H(t.key)+'"></div>':'';
+  const retry=t.state==='failed'||(t.state==='stopped'&&n===data.turns.length-1);
+  const actions=pending?'<button data-apply class="primary">应用</button><button data-discard>放弃</button>':
+   applied?'<button data-undo>撤销</button>':retry&&canRetry(t)?'<button data-retry>按当前设置重试</button><button data-fast>改用极速重试</button><button data-model-settings>模型设置</button><button data-draft>取回需求</button>':
+   retry||t.state==='stopped'||t.state==='discarded'?'<button data-draft>取回需求</button>':'';
+  return '<article data-state="'+t.state+'" data-turn-index="'+n+'">'+
+   '<button data-turn-delete="'+H(t.key)+'" title="删除这一轮问答" aria-label="删除这一轮问答">×</button>'+
+   '<p class="question">'+H(t.text)+'</p>'+
+   (running?'':'<div class="aiAnswer"><b>✦</b><div><p>'+H(t.reply)+'</p>'+(pending?imageDesk.swatch(t):'')+preview+
+   (badges?'<div class="aiBadges">'+badges+'</div>'+details(t):'')+
+   '<div class="aiActions"><small>'+H(meta)+'</small>'+actions+
+   (t.locked&&n===data.turns.length-1&&(applied||t.state==='answered')?'<button data-replace-locked>关闭游戏并立即替换</button>':'')+'</div></div></div>')+'</article>'
+ }
+ // A direct turn has only a .before snapshot. Reuse the already loaded screen,
+ // rather than requesting every full-size historical image on every state poll.
+ function committedIcons(turn){
+  if(turn.state!=='applied'||turn.afterRevision!==live.revision)return [];
+  const images=[];
+  for(const edit of turn.edits){
+   const scene=/^ancientScenes\.([123])\.(portrait|avatar|background|dialogueBox)$/.exec(edit.field);
+   if(scene){
+    const png=p.ancientScenes.find(s=>s.act===+scene[1])?.[scene[2]];
+    if(png)images.push({name:chapter(scene[1])+' · '+live.labelsFor[scene[2]],png});
+    continue
+   }
+   const item=p.items.find(i=>i.kind===edit.kind&&i.id===edit.id);
+   if(!item)continue;
+   const [field,group,part]=edit.field.split('.');
+   const value=field==='motion'?item.motion?.[group]?.[part]:['png','$add'].includes(field)?item.png:'';
+   const png=Array.isArray(value)?value[0]:value;
+   if(png)images.push({name:item.zh||item.id,png})
+  }
+  return images
  }
  function draw(){
-  list.innerHTML=(!thread?'<button aria-pressed="true" data-task="new"><strong>新任务</strong><small>准备就绪</small></button>':'')+
-    data.list.map(t=>'<button data-task="switch:'+t.thread+'" aria-pressed="'+(thread===t.thread)+'" data-state="'+t.state+'" title="'+H(t.title)+'"><strong>'+H(t.title)+'</strong><small>'+H(t.phase||stateLabel[t.state])+' · '+modes[t.mode]+'</small></button>').join('');
-  drawLanes();renderTurns();context()
+  const history=data.list.map(t=>'<div><button data-thread="'+H(t.thread)+'" aria-pressed="'+(thread===t.thread)+'" title="'+H(t.title)+'"><span>'+H(t.title)+'</span><small>'+stateLabel[t.state]+'</small></button>'+
+    '<button data-delete="'+H(t.thread)+'" title="删除这段对话" aria-label="删除这段对话">×</button></div>').join('')||'<small>暂无历史对话</small>';
+  if(list.dataset.rendered!==history){
+   list.innerHTML=history;list.dataset.rendered=history
+  }
+  context();
+  const stamp=key()+data.turns.map(t=>t.key+':'+t.state).join();
+  if(flow.dataset.rendered===stamp)return;
+  flow.dataset.rendered=stamp;
+  flow.innerHTML=data.turns.map(renderTurn).join('')||'<div class="aiWelcome"><strong>想为这个工程做点什么？</strong><span>直接输入问题，或告诉我想改的条目和图片。</span></div>';
+  flow.scrollTop=flow.scrollHeight;
+  for(const tray of flow.querySelectorAll('[data-icons]')){
+   const turn=data.turns[tray.closest('article').dataset.turnIndex];
+   const source=turn.afterRevision?Promise.resolve(committedIcons(turn)):call('iconPreview',{turn:turn.key});
+   source.then(icons=>{
+    if(!tray.isConnected)return;
+    const bottom=flow.scrollHeight-flow.scrollTop-flow.clientHeight<8;
+    for(const {name,png} of icons){
+     const figure=document.createElement('figure'),img=new Image(),caption=document.createElement('figcaption');
+     img.alt=caption.textContent=name;img.src='data:image/png;base64,'+png;
+     figure.append(img,caption);tray.append(figure)
+    }
+    if(bottom)flow.scrollTop=flow.scrollHeight
+   }).catch(e=>{if(tray.isConnected)report(e)})
+  }
  }
- function schedule(){clearTimeout(timer);if(data?.list.some(t=>t.state==='running')||autos.size)timer=setTimeout(()=>refresh().catch(report),data.list.some(t=>t.state==='running'&&t.mode==='instant')?60:autos.size&&!data.list.some(t=>t.state==='running')?20:380)}
+ const holdResult=()=>busy||sending||committing||live.saving||live.uploading;
+ function schedule(deferred=false){
+  clearTimeout(timer);
+  if(!data?.list.some(t=>t.state==='running')&&!autos.size)return;
+  const delay=deferred?150:performance.now()<quickUntil?15:data.list.some(t=>t.state==='running'&&t.mode==='instant')?60:380;
+  timer=setTimeout(()=>refresh().catch(report),delay)
+ }
  async function refresh(){
   clearTimeout(timer);
   const seq=++serial;
-  const result=await call('state');
+  // A transient loopback disconnect must not end polling after a successful write.
+  // Only read status again; never repeat send/apply/undo or start a second image job.
+  let result;
+  try{result=await call('state')}
+  catch(error){
+   if(seq!==serial)return;
+   if(!(error instanceof TypeError))throw error;
+   say('连接中断，正在重新读取任务进度…');
+   await new Promise(resolve=>setTimeout(resolve,180));
+   if(seq!==serial)return;
+   try{result=await call('state')}
+   catch(retryError){if(seq===serial)schedule(true);throw retryError}
+  }
   if(seq!==serial)return;
   data=result;loading=false;
-  if(!work[0].initialized){
-   work[0].initialized=true;
-   const existing=data.list.filter(t=>['running','pending'].includes(t.state)).slice(0,4);
-   existing.forEach((t,n)=>work[n].id=t.thread);
-   if(!thread && existing.length && !prompt.value.trim()){
-    thread=work[0].id;restore();if(existing[0].mode==='ancient')fold(true);return refresh()
+  // A direct job has already committed. One latest-project read can acknowledge
+  // multiple finished jobs, including an earlier turn followed by another send.
+  const ready=[];
+  let applied;
+  for(const [turn,owner] of autos){
+   const task=data.list.find(t=>t.key===turn)||data.turns.find(t=>t.key===turn);
+   if(task?.state==='running')continue;
+   if(task&&(task.state!=='applied'||task.afterRevision===live.revision)){
+    autos.delete(turn);continue
    }
+   ready.push(turn);
+   if(task)applied={thread:owner,turn}
   }
-  draw();
-  for(const task of data.list){
-   if(!autos.has(task.key)||task.state==='running'||committing||sending)continue;
-   autos.delete(task.key);
-   if(task.state!=='pending')continue;
-   if(!active()||busy||dirty||modal.open||media.open||sending||activeProject!==bound||p.id!==bound||live.uploading){
-    say('Codex 已生成方案，当前有其他操作，请稍后手动应用');continue
-   }
-   await commit(task.thread,task.key,false);
-   return
+  if(ready.length&&!receiving&&!holdResult()&&activeProject===bound&&p.id===bound){
+   const id=bound,screen=p,revision=live.revision;
+   // This is a read. Leave editing, sending and saving available during transfer.
+   receiving=true;
+   try{
+    const next=applied?await call('result',applied):await api('projectSync',{id,revision});
+    if(seq===serial&&p===screen&&p.id===id&&revision===live.revision&&!holdResult()){
+     if(next.project&&next.revision!==revision)live.mergeIncoming(next,'助手已写入');
+     for(const turn of ready)autos.delete(turn)
+    }
+   }catch(err){if(seq===serial)report(err)}
+   finally{receiving=false}
+   if(seq!==serial)return
   }
-  schedule()
+  draw();schedule(ready.some(turn=>autos.has(turn)))
  }
  function sync(){
-  if(!started){started=true;enter(false);return}
   if(bound!==p.id){
-   ++serial;clearTimeout(timer);stash();bound=p.id;switchProject(bound);data=null;autos.clear();restore();list.innerHTML=flow.innerHTML='';delete flow.dataset.rendered;
-   if(active())refresh().catch(report)
+   ++serial;clearTimeout(timer);
+   if(bound)stash();
+   bound=p.id;thread='';data=null;autos.clear();turnImages.clear();restore();
+   list.innerHTML=flow.innerHTML='';delete list.dataset.rendered;delete flow.dataset.rendered;
+   refresh().catch(report)
   }
   context()
  }
+ function popup(target){
+  list.hidden=target!==list;menu.hidden=target!==menu;
+  $('#taskHistory').setAttribute('aria-expanded',String(!list.hidden));
+  $('#taskMore').setAttribute('aria-expanded',String(!menu.hidden))
+ }
  function fold(open){
-  panel.classList.remove('mini');
-  workshopAI.openDock(open);
+  popup(null);
+  if(!$('#aiSettings').hidden)workshopAI.close();
+  panel.classList.toggle('mini',!open);
+  panel.dataset.expanded=String(open);
   context();
   if(open){prompt.focus({preventScroll:true});flow.scrollTop=flow.scrollHeight}
+  if(page==='ancients')ancientStudio.align()
  }
- function enter(open=true){
-  if(!p)return;
-  panel.classList.add('taskView');sync();fold(open);
-  refresh().catch(report)
- }
- function leave(){
-  panel.classList.remove('taskView','mini');autos.clear();
-  $('#taskOpen').setAttribute('aria-pressed','false')
- }
- async function choose(id,n=lane,restoreFocus=false){
-  if(sending||reading||media.open)return;
-  stash();work[lane].focus=focus();
-  const known=id?work.findIndex(l=>l.id===id):-1;
-  lane=known<0?n:known;
-  if(work[lane].id!==id)work[lane].focus=null;
-  work[lane].id=thread=id;
-  restore();loading=true;delete flow.dataset.rendered;flow.innerHTML='';
-  const dest=work[lane].focus;
-  if(restoreFocus&&dest&&!pin&&!writing&&!modal.open)jump(dest);
+ async function choose(id){
+  if(sending||reading||committing||media.open)return;
+  stash();thread=id;restore();
+  loading=true;delete flow.dataset.rendered;flow.innerHTML='';
   fold(true);await refresh()
  }
  async function fresh(){
-  if(sending||reading||media.open)throw Error('正在提交或读图，请稍后再试。');
-  if(!active())enter();
-  const n=thread||prompt.value.trim()||attachments.length||pin?nextLane():lane;
-  await choose('',n)
+  if(!thread&&(prompt.value.trim()||attachments.length))return fold(true);
+  await choose('')
  }
- async function prefill(text,m){
-  if(prompt.value.trim()||attachments.length){fold(true);return say('已保留当前草稿，请先发送或清空。')}
-  await fresh();reference=null;mode.value=m;only.checked=false;remove.checked=false;
-  prompt.value=text;fold(true);context();prompt.focus()
+ function batch(){
+  pin='';reference=null;mode='direct';fold(true)
  }
- async function forward(text,m,limited,allow){
-  await fresh();reference=null;mode.value=m;only.checked=limited;remove.checked=allow;
-  prompt.value=text;context();await send()
+ async function prefill(message,m){
+  if(prompt.value.trim()||attachments.length){
+   fold(true);return say('已保留当前草稿，请先发送或清空。')
+  }
+  await fresh();mode=m;reference=null;pin='';prompt.value=message;fold(true)
  }
  async function ancient(){
   const existing=data.list.find(t=>t.mode==='ancient'&&t.state==='pending');
   if(existing && thread!==existing.thread)return choose(existing.thread);
   const saved=await call('ancient');
-  await fresh();reference=null;mode.value='ancient';only.checked=false;
+  if(prompt.value.trim()||attachments.length)return say('已保留当前草稿，请先发送或清空。');
+  await fresh();reference=null;mode='ancient';
   prompt.value=saved||'一层：\n\n二层：\n\n三层：\n';
   context();prompt.focus();say(saved?'已恢复分章清单，可编辑后发送预览。':'每层按「名称：机制」逐行粘贴。')
  }
- async function sendPhoto(a){
-  const project=p,id=p.id,task=thread,input=prompt.value.trim(),m=a.act?'review':'chat';
-  const fork=['pending','running'].includes(row()?.state);
-  const changed=()=>bound!==id||p.id!==id||thread!==task||attachments[0]!==a||prompt.value.trim()!==input;
-  sending=true;fold(true);context();
-  try{
-   const {ticket,destination:d}=await api('codex/visionTarget',{});
-   if(changed()||p!==project)return;
-   if(!confirm('发送单张预览「'+a.label+'」和本次问题给 '+d.name+' / '+d.model+'？\n'+d.endpoint+
-    '\n不带工程和历史。需要支持看图的模型，可能消耗额度。'+(a.act?'\n先保存工程，再预览第'+a.act+'章的开场分页、对话框底色及字色。':'\n只分析，不改工程。')))return;
-   if(a.act&&(dirty||activeProject!==id)&&!await save())return;
-   if(changed()||a.act&&dirty)return;
-   const text=input||'请判断文字是否重叠，给出具体的构图、留白、文字安全区与配色建议。';
-   const res=await call('send',{images:[],vision:{png:a.png,act:a.act,destination:ticket},reference:'',
-    thread:fork?'':task,text,mode:m,page,focus:null,selected:[],project:p,allowDelete:false,localTools:false});
-   if(bound!==id||p.id!==id)return;
-   drafts.delete(key());
-   if(fork)lane=nextLane();work[lane].id=thread=res.thread;work[lane].focus=null;mode.value=m;
-   attachments=[];if(prompt.value.trim()===input)prompt.value='';
-   delete flow.dataset.rendered;await refresh()
-  }finally{sending=false;context();schedule()}
- }
  async function send(){
-  if($('#taskSend').disabled)return;
-  if(attachments[0]?.vision)return sendPhoto(attachments[0]);
+  if(reading&&!media.open&&!sending){sendAfterRead=true;return}
+  if(sendButton.disabled)return;
+  if(row()?.state==='running')return stop();
   const input=prompt.value.trim();
-  if(attachments.length&&(!['instant','direct','review'].includes(mode.value)||only.checked||remove.checked||reference))
-   throw Error('带图修改请选择直接修改、极速草稿或先预览，取消勾选项、参考和删除许可。');
   if(pin&&!pinned())throw Error('本栏目标已移除。请点击目标名称解除，再选择新的遗物。');
   if(attachments.some(a=>a.item&&!p.items.some(i=>i.id===a.item)))throw Error('图标对应的条目已移除，请重新添加图片。');
-  const text=[input,...attachments.map((a,n)=>(a.item?'@'+a.item+' 图标':a.label)+'换成图'+(n+1))].filter(Boolean).join('\n');
-  if(!text)return;
-  const images=attachments.map(a=>a.png);
-  const id=p.id,project=p,f=focus(),view=page,task=thread,allowed=remove.checked;
-  const m=mode.value==='direct' && /^(?:第)?[一二三123][层章幕](?:先古(?:事件|奖励)?)?\s*[:：]?\s*$/m.test(text) && !only.checked&&!allowed?'ancient':mode.value;
+  // Assignment/layout instructions are already included in t.text. Restoring them
+  // a second time as slot metadata would append duplicate commands on resend.
+  const sentAttachments=attachments.map(({png,label})=>({png,label}));
+  const images=sentAttachments.map(a=>a.png);
+  if(!input&&!images.length)return;
+  const text=[input,...attachments.map((a,n)=>{
+   if(a.arrange)return '参考图'+(n+1)+'为第'+a.arrange+'章先古开场对白按留白分页并调整对话框底色和字色。只插入换行，不改原文。';
+   if(a.slot!==undefined)return (a.item?'@'+a.item+' 图标':a.label)+'换成图'+(n+1);
+   return ''
+  })].filter(Boolean).join('\n');
+  const id=p.id,f=focus(),view=page,task=thread;
+  const m=mode;
   const fork=['running','pending'].includes(row()?.state);
-  const selected=only.checked?chosen().map(({kind,id})=>({kind,id})):[];
-  sending=true;fold(true);context();
+  const targets=selected().map(({kind,id})=>({kind,id}));
+  const localTools=tools.checked&&data.cli;
+  const strictSelection=strict.checked&&targets.length>0;
+  const source=reference?.full||'';
+  sending=true;fold(true);
   try{
-   if(m!=='chat'&&(dirty||activeProject!==id)&&!await save())return;
-   if(bound!==id||p.id!==id||thread!==task||m==='chat'&&project!==p)return;
-   const iconTicket=!images.length&&['direct','review'].includes(m)?await window.workshopAI.confirmIcons(id,text,f,selected):'';
-   if(iconTicket===null||bound!==id||p.id!==id||thread!==task||m!=='chat'&&dirty)return;
-   const res=await call('send',{images,iconTicket,thread:fork?'':task,reference:reference?.full||'',text,mode:m,page:view,focus:f,selected,project:p,allowDelete:allowed});
+   if((dirty||activeProject!==id)&&!await save())return;
+   if(bound!==id||p.id!==id||thread!==task||dirty)return;
+   ++serial;clearTimeout(timer);
+   const revision=live.revision;
+   const res=await call('send',{images,thread:fork?'':task,reference:source,text,mode:m,page:view,
+    focus:f,selected:targets,revision,allowDelete:true,localTools,strictSelection});
    if(bound!==id||p.id!==id)return;
    drafts.delete(key());
-   if(fork){work[lane].focus=f;lane=nextLane()}
-   work[lane].id=thread=res.thread;work[lane].focus=f;mode.value=m;
-   if((m==='direct'||m==='instant')&&active())autos.add(res.turn);
+   thread=res.thread;
+   rememberImages(res,sentAttachments);
+   if(images.length)quickUntil=performance.now()+200;
+   if(m==='direct'||m==='instant')autos.set(res.turn,res.thread);
    attachments=[];if(prompt.value.trim()===input)prompt.value='';
-   remove.checked=false;delete flow.dataset.rendered;await refresh()
-  }finally{sending=false;context();schedule()}
+   delete flow.dataset.rendered
+  }finally{
+   sending=false;context();
+   if(bound===id)await refresh()
+  }
+ }
+ async function stop(){
+  const task=row();sending=true;context();
+  try{await call('stop',{turn:task.key})}
+  finally{sending=false;await refresh()}
+ }
+ async function retry(task,fast){
+  const id=bound,target=thread;
+  if(loading||sending||committing||busy||reading)return;
+  const files=turnImages.get(task.key)?.files||[];
+  if(task.hadPhoto&&!files.length)throw Error('本轮原图已不在当前页面，请取回需求并重新附图。');
+  sending=true;context();
+  try{
+   if((dirty||activeProject!==id)&&!await save())return;
+   if(p.id!==id||bound!==id||thread!==target||dirty)return;
+   ++serial;clearTimeout(timer);
+   const revision=live.revision;
+   const res=await call(fast?'retryFast':'retry',{turn:task.key,revision,localTools:tools.checked&&data.cli,
+    images:files.map(a=>a.png)});
+   if(bound!==id)return;
+   rememberImages(res,files);
+   if(task.mode!=='review'&&task.mode!=='ancient')autos.set(res.turn,res.thread)
+  }finally{
+   sending=false;
+   if(bound===id)await refresh()
+  }
+ }
+ async function remove(route,target=thread,turnKey){
+  if(sending||reading||committing)return;
+  const id=bound,all=route==='clearAll';
+  ++serial;clearTimeout(timer);sending=true;context();
+  try{
+   const result=await call(route,{thread:target,turnKey});
+   if(all){
+    for(const k of drafts.keys())if(k.startsWith(id+'/'))drafts.delete(k)
+   }else if(!result.thread)drafts.delete(id+'/'+target);
+   if(bound!==id)return;
+   for(const [k,entry] of turnImages)
+    if(all||entry.thread===target&&(!turnKey||k===turnKey))turnImages.delete(k);
+   if(all)autos.clear();
+   else if(turnKey)autos.delete(turnKey);
+   else for(const [turn,owner] of autos)if(owner===target)autos.delete(turn);
+   if(all||target===thread&&!result.thread){
+    thread='';restore();flow.innerHTML='';delete flow.dataset.rendered
+   }
+   popup(null)
+  }finally{
+   sending=false;
+   if(bound===id)await refresh()
+  }
  }
  function jump(e){
+  if(e.kind==='ancient'||e.kind==='template'){ancientHall.openAct(e.kind==='template'?+e.id[7]:+e.id);return go('ancients')}
   if(e.field?.startsWith('ancientScenes.')){ancientHall.openAct(+e.field.split('.')[1]);return go('ancients')}
   if(e.field==='$delete'||e.kind==='project'||e.kind==='power')return go('settings');
   if(e.kind==='framework')return focusFramework(e.id);
@@ -268,130 +359,203 @@ window.taskDesk=(()=>{
  }
  async function commit(target,turn,undo){
   if(committing||sending||busy||modal.open||media.open||live.uploading)return say('请先完成当前操作');
-  if(dirty&&!confirm('先保存画面中的手动编辑，再尝试合并？同一字段冲突时将保留手动编辑。'))return;
   const locked=[$('#top'),$('aside'),$('#main')];
-  committing=true;
+  committing=true;context();
   const id=p.id;
   try{
    if((dirty||activeProject!==id)&&!await save())return;
    if(p.id!==id||bound!==id)return;
    say(undo?'正在撤销本轮…':'正在合并，有其他更新时将重新验证…');
-   const screen=JSON.stringify(p),revision=live.revision;
-   await call(undo?'preundo':'preapply',{thread:target,turn,project:p,revision});
-   if(p.id!==id||bound!==id||dirty||JSON.stringify(p)!==screen||modal.open||busy){
-    say('验证时画面已更新，改动仍保留，请稍后手动合并');return
-   }
+   if(dirty||modal.open||busy)return;
+   const screen=p,revision=live.revision;
    writing=true;locked.forEach(el=>el.inert=true);
-   const next=await call(undo?'undo':'apply',{thread:target,turn,project:p,revision});
-   if(p.id!==id||JSON.stringify(p)!==screen)throw Error('磁盘已写入，但画面同时变化。请先导出当前编辑，再重新打开工程。');
-   live.accept(next,undo?'助手已撤销':'助手已写入',undo);
+   let next=await call(undo?'undo':'apply',{thread:target,turn,revision});
+   if(live.revision!==revision)next=await api('projectSync',{id,revision:live.revision});
+   if(p!==screen||p.id!==id)return;
+   if(next.project)live.mergeIncoming(next,undo?'助手已撤销':'助手已写入',undo);
+   if(!undo&&thread===target&&mode==='ancient')mode='direct';
    say(undo?'已撤销本轮，保留其他修改':'已写入工程并刷新画面')
   }finally{
    committing=false;writing=false;locked.forEach(el=>el.inert=false);
    await refresh()
   }
  }
- async function trigger(action){
-  const [cmd,a,b]=action.split(':');
-  switch(cmd){
-   case 'new':return fresh();
-   case 'lane':return choose(work[+a].id,+a,true);
-   case 'ancient':return ancient();
-   case 'detach':reference=null;context();return;
-   case 'switch':return choose(a);
-   case 'fold':fold(!expanded());return;
-   case 'min':fold(false);panel.classList.add('mini');context();return;
-   case 'legacy':leave();workshopAI.openDock(true);return;
-   case 'settings':leave();$('#aiPrefs').click();return;
-   case 'framework':if(!committing)return focusFramework(activeFramework());return;
-   case 'idea':mode.value=ideas[a][0];prompt.value=ideas[a][2];context();prompt.focus();return;
-   case 'send':return send();
-   case 'stop':await call('stop',{turn:row().key});return refresh();
-   case 'apply':case 'undo':return commit(thread,data.turns[a].key,cmd==='undo');
-   case 'discard':await call('discard',{turn:data.turns[a].key});return refresh();
-   case 'jump':return jump(data.turns[a].edits[b]);
-   case 'retry':prompt.value=data.turns[a].text;prompt.focus();return
+ async function click(b){
+  const d=b.dataset;
+  if(b.id==='taskMore')return popup(menu.hidden?menu:null);
+  if(b.id==='taskHistory')return popup(list.hidden?list:null);
+  popup(null);
+  switch(b.id){
+   case 'taskAutoDeploy':
+    b.setAttribute('aria-busy','true');b.disabled=true;
+    try{
+     await api('codex/preference',{id:data.profileId,autoDeploy:!data.autoDeploy});
+     await refresh()
+    }finally{b.removeAttribute('aria-busy');context()}
+    return;
+   case 'taskNew':return fresh();
+   case 'taskClear':return remove('clearAll');
+   case 'taskFold':return fold(panel.classList.contains('mini'));
+   case 'taskModel':fold(true);return workshopAI.settings();
+   case 'taskReference':reference=null;return context();
+   case 'taskContext':if(pin)pin='';else updateBatch(chosen(),false);return context();
+   case 'taskAncient':return ancient();
+   case 'taskFastRetry':return retry(row(),true);
+   case 'taskSend':return send()
+  }
+  if(d.thread)return choose(d.thread);
+  if(d.delete)return remove('delete',d.delete);
+  if(d.turnDelete)return remove('deleteTurn',thread,d.turnDelete);
+  const article=b.closest('article');
+  if(!article||loading)return;
+  const t=data.turns[article.dataset.turnIndex];
+  if('replaceLocked' in d)return quickReplace(true);
+  if('apply' in d||'undo' in d)return commit(thread,t.key,'undo' in d);
+  if('discard' in d){await call('discard',{turn:t.key});return refresh()}
+  if('jump' in d)return jump(t.edits[d.jump]);
+  if('fast' in d||'retry' in d)return retry(t,'fast' in d);
+  if('modelSettings' in d)return workshopAI.settings();
+  if('draft' in d&&!sending&&!reading){
+   prompt.value=t.text;
+   if(t.hadPhoto&&!attachments.length){
+    const files=turnImages.get(t.key)?.files;
+    if(files)attachments=files.slice();
+    else say('本轮原图已不在当前页面，请重新附图。')
+   }
+   fold(true)
   }
  }
- $('#taskOpen').onclick=()=>enter();
- desk.addEventListener('click',e=>{const btn=e.target.closest('[data-task]');if(btn)trigger(btn.dataset.task).catch(report)});
- mode.onchange=only.onchange=context;
+ desk.addEventListener('click',e=>{
+  const button=e.target.closest('button');
+  if(button)click(button).catch(report)
+ });
+ menu.onchange=e=>{
+  if(e.target.name==='taskMode')mode=e.target.value;
+  popup(null);fold(true)
+ };
+ document.addEventListener('click',e=>{
+  if(e.target.closest('#aiToggle'))return fold(panel.dataset.expanded!=='true');
+  if(!e.target.closest('#taskMenu,#taskList,#taskHistory,#taskMore'))popup(null)
+ });
  document.addEventListener('keydown',e=>{
   if(modal.open||media.open||$('#imageDesk').open||e.isComposing)return;
-  if(e.ctrlKey&&e.key.toLowerCase()==='j'){
-   e.preventDefault();fresh().catch(report);return
-  }
-  if(!active())return;
-  if(e.ctrlKey&&/^[1-4]$/.test(e.key)){
-   e.preventDefault();const n=Number(e.key)-1;choose(work[n].id,n,true).catch(report);return
-  }
+  if(e.ctrlKey&&e.key.toLowerCase()==='j'){e.preventDefault();fresh().catch(report);return}
   if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();fold(true);return}
-  if(e.key==='Escape'){e.preventDefault();fold(false);return}
-  if(e.target===prompt&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();send().catch(report)}
+  if(e.key==='Escape'){
+   if(!menu.hidden||!list.hidden)popup(null);
+   else if(!$('#aiSettings').hidden)workshopAI.close();
+   else if(panel.contains(e.target))fold(false);
+   return
+  }
+  if(e.target===prompt&&e.key==='Enter'&&!e.shiftKey){
+   e.preventDefault();if(!e.repeat&&row()?.state!=='running')send().catch(report)
+  }
  });
- if(p)sync();
+ prompt.onfocus=()=>{if(panel.dataset.expanded!=='true')fold(true)};
  async function refer(model){
-  if(!active())enter();
-  await fresh();
-  reference=model;only.checked=false;
+  if(!attachments.length)await fresh();
+  reference=model;
   if(!prompt.value.trim()){
-   mode.value='review';
    prompt.value='参考「'+(model.zh||model.name)+'」的机制，创作一个新的'+(labels[model.kind]||'玩法')+'，使用原创名称和效果。'+(model.kind==='event'?'给出出现条件、各个选项的代价与奖励，并保留安全出口。':'')
   }
   context();prompt.focus()
  }
  const media=document.createElement('dialog');
  media.id='taskMediaBox';document.body.append(media);
- $('#taskMode').insertAdjacentHTML('afterend','<button id="taskMedia" type="button" class="thin" title="本栏添加先古图标、立绘、背景或对话框 PNG"></button>');
+ const tray=$('#taskAttachments'),picker=$('#taskFile'),attach=$('#taskAttach'),gallery=$('#taskPhoto');
  const mediaBtn=$('#taskMedia');
- const viewBtn=document.createElement('button');
- viewBtn.id='taskPhoto';viewBtn.type='button';viewBtn.className='thin';viewBtn.textContent='图库 · 看图';
- viewBtn.title='选图或粘贴 · 聊天看图 / 先古排版配色';
- mediaBtn.after(viewBtn);
- viewBtn.onclick=()=>imageDesk.open('chat');
- function attachPhoto(png,label,act){
-  if(sending||committing||reading||loading||busy)throw Error('正在读写，请稍后附图。');
-  if(attachments.length&&!confirm('用这张看图预览替换本栏已有附图？'))return false;
-  if(!active())enter();
-  pin='';reference=null;attachments=[{vision:true,png,label,act}];
-  fold(true);context();return true
- }
  const fieldNames=['图标','立绘','背景','对话框'];
  const isGift=i=>i?.kind==='relic'&&/^Ancient[123]_/.test(i.id);
- const preview=a=>'<img alt="'+H(a.label)+'" src="data:image/png;base64,'+H(a.png)+'">';
+ const preview=a=>'<img alt="'+H(a.label)+'" src="data:image/png;base64,'+a.png+'" draggable="false">';
  const promptHint=prompt.placeholder;
  let previous=null;
  function refreshMedia(){
   if(previous!==attachments){
-   const photo=attachments[0]?.vision?attachments[0]:null;
-   viewBtn.textContent=photo?'换图':'图库 · 看图';
-   mediaBtn.innerHTML=photo?preview(photo)+(photo.act?' 第'+photo.act+'章排版 ×':' 仅看图 ×'):attachments.length?attachments.map(preview).join('')+' '+attachments.length+'/4':icon('image')+'素材附图';
+   tray.hidden=!attachments.length;
+   tray.innerHTML=attachments.map((a,n)=>{
+    const size=imageDesk.dimensions(a.png);
+    const label=a.arrange?' · 第'+a.arrange+'章':a.slot!==undefined?' · '+fieldNames[a.slot]:'';
+    return '<figure role="listitem" title="'+H(a.label)+'"><img alt="'+H(a.label)+'" draggable="false"><figcaption>图'+(n+1)+label+
+     '<small>'+size+'</small></figcaption><button type="button" data-unattach="'+n+'" aria-label="移除图'+(n+1)+'">×</button></figure>'
+   }).join('');
+   tray.querySelectorAll('img').forEach((img,n)=>img.src='data:image/png;base64,'+attachments[n].png);
+   tray.scrollLeft=tray.scrollWidth;
    previous=attachments
   }
-  mediaBtn.disabled=sending||reading;
+  mediaBtn.disabled=reading||sending;
+  gallery.disabled=attach.disabled=reading||sending||attachments.length>=6;
+  for(const button of tray.querySelectorAll('button'))button.disabled=reading||sending;
   $('#taskContext').classList.toggle('pinned',!!pin);
-  prompt.placeholder=pinned()?'正在改「'+pinned().zh+'」 · 例如：改名为晨星。点「素材附图」可一起更换图标、立绘、背景和对话框。':promptHint
+  prompt.placeholder=pinned()?'正在改「'+pinned().zh+'」 · 直接丢图更换图标，或输入具体需求':attachments.length?
+   '直接发送以自动适配，或输入“参考图1制作独立图标并替换”…':promptHint
  }
- $('#taskContext').onclick=()=>{pin='';context()};
+ function attachPhoto(png,label,arrange){
+  if(sending||reading)throw Error('正在读写，请稍后附图。');
+  if(attachments.length>=6)throw Error('每轮最多附 6 张图片。');
+  attachments=attachments.concat({png,label,arrange});
+  fold(true);return true
+ }
+ async function addFiles(files){
+  if(!files.length)return;
+  if(sending||reading)throw Error('正在读写，请稍后附图。');
+  if(attachments.length+files.length>6)throw Error('每轮最多附 6 张图片。');
+  const scope=key();
+  reading=true;fold(true);
+  let submit=false;
+  try{
+   // Decode one at a time to bound peak memory and keep the exact selection order.
+   const additions=[];
+   for(const file of files)additions.push({png:await imageDesk.normalize(file),label:file.name||'粘贴的图片'});
+   if(key()!==scope)return;
+   attachments=attachments.concat(additions);submit=sendAfterRead
+  }finally{
+   sendAfterRead=reading=false;context()
+  }
+  if(submit)await send()
+ }
+ attach.onclick=()=>picker.click();
+ gallery.onclick=()=>imageDesk.open('assistant');
+ picker.onchange=()=>{addFiles([...picker.files]).catch(report);picker.value=''};
+ tray.onclick=e=>{
+  const b=e.target.closest('[data-unattach]');
+  if(!b||sending||reading)return;
+  attachments=attachments.filter((a,n)=>n!==+b.dataset.unattach);
+  context();prompt.focus()
+ };
+ panel.addEventListener('dragover',e=>{
+  if(!e.dataTransfer.types.includes('Files'))return;
+  e.preventDefault();e.stopPropagation();
+  e.dataTransfer.dropEffect='copy';
+  panel.classList.add('overFiles')
+ });
+ panel.addEventListener('dragleave',e=>{if(!panel.contains(e.relatedTarget))panel.classList.remove('overFiles')});
+ panel.addEventListener('drop',e=>{
+  if(!e.dataTransfer.files.length)return;
+  e.preventDefault();e.stopPropagation();panel.classList.remove('overFiles');
+  addFiles([...e.dataTransfer.files]).catch(report)
+ });
+ prompt.addEventListener('paste',e=>{
+  const files=[...e.clipboardData.files];
+  if(!files.length)return;
+  e.preventDefault();e.stopPropagation();
+  addFiles(files).catch(report)
+ });
  async function artTarget(id){
   if(sending||reading||media.open)throw Error('正在提交，请稍后选择。');
-  if(!active())enter();
-  if(attachments.length&&pin!==id)throw Error('本栏已有附图，请先发送或切到空白任务栏。');
-  if(only.checked||remove.checked||reference)throw Error('请取消本栏的目标限制、删除或参考，再选择先古。');
-  if(!prompt.value.trim())mode.value='direct';
-  pin=id;live.select(id);fold(true);refreshMedia();prompt.focus()
+  pin=id;live.select(id);fold(true)
  }
  function manageMedia(){
   const list=p.items.filter(i=>['card','event','potion','relic','character','monster'].includes(i.kind));
 
   const first=attachments[0],target=pinned()||list.find(i=>i.id===first?.item)||list.find(i=>i===current())||live.target()||list[0];
   let act=Number(first?.act||(target&&isGift(target)?target.id[7]:1)),id=target?.id||'';
-  let temp=attachments.slice();
+  let temp=attachments.filter(a=>a.slot!==undefined);
+  const queue=attachments.filter(a=>a.slot===undefined);
   media.innerHTML='<div class="lvDialogHead"><h2>素材附图</h2><button id="tmClose" aria-label="取消">×</button></div>'+
     '<div class="lvDialogHead"><select id="tmAct" aria-label="场景章节">'+[1,2,3].map(n=>option(n,'第'+'一二三'[n-1]+'章',act===n)).join('')+'</select>'+
     '<select id="tmGift" aria-label="图片目标"></select></div>'+
-    '<div class="lvSlots"></div><input type="file" id="tmFile" hidden accept="image/png,.png">'+
-    '<p>点选或拖入 PNG · 每张最多 24 MB。图标对应所选条目，立绘、背景和对话框对应整章。图片只在本地处理。</p>'+
+    '<div class="lvSlots"></div><input type="file" id="tmFile" hidden accept="image/png,image/jpeg,image/bmp,image/webp,image/gif">'+
+    '<p>图标对应所选条目，立绘、背景和对话框对应整章。与已附图片合计最多 6 张。</p>'+
     '<div class="lvDialogHead"><small id="tmHint" role="status">添加后点发送，可同时输入效果改动。</small><button type="button" class="primary" id="tmDone">添加到本栏</button></div>';
   const slots=media.querySelector('.lvSlots'),picker=$('#tmFile'),gift=$('#tmGift'),acts=$('#tmAct'),done=$('#tmDone');
   function drawMedia(){
@@ -401,16 +565,17 @@ window.taskDesk=(()=>{
    slots.innerHTML=fieldNames.map((name,n)=>{
     const a=temp.find(a=>a.slot===n);
     return '<div class="lvSlot"><button type="button" data-slot="'+n+'" '+(reading||(!n&&!id)?'disabled':'')+'>'+
-     (a?preview(a):icon('image'))+'<b>'+name+'</b><small>'+(a?'重新选择':'＋ PNG')+'</small></button>'+
+     (a?preview(a):icon('image'))+'<b>'+name+'</b><small>'+(a?'重新选择':'＋ 图片')+'</small></button>'+
      (a?'<button data-clear="'+n+'" title="移除'+name+'">×</button>':'')+'</div>'
    }).join('');
-   $('#tmHint').textContent=reading?'正在检查 PNG…':temp.length?'已添加 '+temp.length+' 张，移除全部后可换目标。':id?'添加后点发送，可同时输入效果改动。':'该章没有已加入的奖励。'
+   $('#tmHint').textContent=reading?'正在读取图片…':temp.length?'已添加 '+temp.length+' 张，移除全部后可换目标。':id?'添加后点发送，可同时输入效果改动。':'该章没有已加入的奖励。'
   }
   async function add(slot,files){
    if(reading||(!slot&&!id))return;
    reading=true;drawMedia();
    try{
-    const png=await ancientStudio.readPng(files);
+    if(files.length!==1)throw Error('每个位置请放入一张图片。');
+    const png=await imageDesk.normalize(files[0]);
     const name=list.find(i=>i.id===id)?.zh||'';
     const label=(slot?'第'+'一二三'[act-1]+'章先古':name)+fieldNames[slot];
     temp=temp.filter(a=>a.slot!==slot).concat({slot,act,item:slot?'':id,name,label,png}).sort((a,b)=>a.slot-b.slot)
@@ -433,24 +598,24 @@ window.taskDesk=(()=>{
   media.oncancel=e=>{if(reading)e.preventDefault()};
   $('#tmClose').onclick=()=>{if(!reading)media.close()};
   done.onclick=()=>{
-   attachments=temp;
+   if(queue.length+temp.length>6){$('#tmHint').textContent='每轮最多附 6 张图片。';return}
+   attachments=queue.concat(temp);
    if(temp.length){
     pin=list.some(i=>i.id===id&&isGift(i))?id:'';if(pin)live.select(id);
-    if(!['direct','review','instant'].includes(mode.value))mode.value='direct'
+    if(!['direct','review','instant'].includes(mode))mode='direct'
    }
    media.close();context();prompt.focus()
   };
   drawMedia();media.showModal()
  }
- mediaBtn.onclick=()=>{
-  if(!attachments[0]?.vision)return manageMedia();
-  attachments=[];context()
- };
+ mediaBtn.onclick=manageMedia;
  function invalidated(){
   delete flow.dataset.rendered;
-  if(active()&&!committing)refresh().catch(report)
+  if(!committing&&!receiving&&bound)refresh().catch(report)
  }
- return {attachPhoto,sync,leave,prefill,forward,reference:refer,artTarget,invalidated,get writing(){return writing},get committing(){return committing},
+ if(p)sync();
+ return {attachPhoto,sync,prefill,batch,reference:refer,artTarget,invalidated,get writing(){return writing},get committing(){return committing},
+  get awaitingResult(){return autos.size>0},get transferring(){return sending||committing},
   get sending(){return sending||reading||media.open},
   get hasDraft(){
    return reading||!!attachments.length||!!prompt.value.trim()||[...drafts].some(([id,draft])=>id!==key()&&(draft.text.trim()||draft.attachments.length))

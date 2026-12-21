@@ -64,9 +64,11 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
         "/imageDesk.css"=>("imageDesk.css","text/css"),"/imageDesk.js"=>("imageDesk.js","text/javascript"),
         "/sceneMotion.css"=>("sceneMotion.css","text/css"),"/sceneMotion.js"=>("sceneMotion.js","text/javascript"),
         "/live.css"=>("live.css","text/css"),"/live.js"=>("live.js","text/javascript"),
+        "/autofit.css"=>("autofit.css","text/css"),"/autofit.js"=>("autofit.js","text/javascript"),
         "/ancientStudio.css"=>("ancientStudio.css","text/css"),"/ancientStudio.js"=>("ancientStudio.js","text/javascript"),
         "/ancients.css"=>("ancients.css","text/css"),"/ancients.js"=>("ancients.js","text/javascript"),
         "/gallery.css"=>("gallery.css","text/css"),"/gallery.js"=>("gallery.js","text/javascript"),
+        "/marquee.css"=>("marquee.css","text/css"),"/marquee.js"=>("marquee.js","text/javascript"),
         "/composer.css"=>("composer.css","text/css"),"/composer.js"=>("composer.js","text/javascript"),
         "/speed.css"=>("speed.css","text/css"),"/speed.js"=>("speed.js","text/javascript"),
         "/library.css"=>("library.css","text/css"),"/tasks.js"=>("tasks.js","text/javascript"),"/tasks.css"=>("tasks.css","text/css"),
@@ -89,7 +91,7 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             await stream.WriteAsync(header,ct);
             await stream.WriteAsync(data,ct);
         }
-        Task Reply(int status,object? data)=>Send(status,"application/json",Encoding.UTF8.GetBytes(Encode(data)));
+        Task Reply(int status,object? data)=>Send(status,"application/json",JsonSerializer.SerializeToUtf8Bytes(data,Json));
         try
         {
             byte[] header=new byte[16384];
@@ -154,7 +156,7 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             res.ContentLength64=body.Length;
             await res.OutputStream.WriteAsync(body);
         }
-        Task Reply(int status,object? value)=>Send(status,"application/json; charset=utf-8",Encoding.UTF8.GetBytes(Encode(value)));
+        Task Reply(int status,object? value)=>Send(status,"application/json; charset=utf-8",JsonSerializer.SerializeToUtf8Bytes(value,Json));
         try
         {
             if(!Allowed(req.UserHostName,origin,api,req.HttpMethod,req.Headers["X-Studio"]))
@@ -183,7 +185,8 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
     async Task<object?> Route(string name,JsonElement body)
     {
         string Field(string key)=>body.GetProperty(key).GetString()!;
-        Project Current()=>body.GetProperty("project").Deserialize<Project>(Json)!;
+        Project Current()=>name is "ancientCatalog" or "preview" && !body.TryGetProperty("project",out _)?
+            store.ReadLatest(Id(Field("id"))).Project:body.GetProperty("project").Deserialize<Project>(Json)!;
         string? Revision()=>body.TryGetProperty("revision",out var stamp)?stamp.GetString()??throw new ArgumentException("缺少工程版本"):null;
         object? Action(string type,Project? project=null)
         {
@@ -191,7 +194,7 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             return desktop(type,project);
         }
         if(name.StartsWith("codex/",StringComparison.Ordinal))return await codex.Route(name[6..],body);
-        if(codex.Busy && name is "delete" or "build" or "deploy" or "refresh" or "ancientPlay" or "ancientValidate" or "ancientRestore" or "ancientParkCopies")
+        if(codex.Busy && name is "delete" or "build" or "deploy" or "quickReplace" or "refresh" or "ancientPlay" or "ancientValidate" or "ancientRestore" or "ancientParkCopies")
             throw new InvalidOperationException("请等助手完成，或先停止本轮生成。");
         switch(name)
         {
@@ -213,7 +216,9 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             case "catalog":return game.Catalog();
             case "ancientCheck":
                 if(desktop==null)throw new InvalidOperationException("自检禁止读取个人游戏记录");
-                return AncientPlay.Verify(Current());
+                var design=Current();
+                ProjectCompletion.Apply(design,game);
+                return AncientPlay.Verify(design);
             case "ancientPreflight":
                 if(desktop==null)throw new InvalidOperationException("自检禁止读取个人模组");
                 return AncientPlay.InspectMods(Path.Combine(Game,"mods"),Field("projectId"));
@@ -228,6 +233,14 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
                 return await AncientPlay.Validate(builder,Current(),store,Field("modStamp"),body.GetProperty("pauseProject").GetBoolean());
 
             case "ancientPick":return GameDecompiler.AncientPick(Id(Field("projectId")),Field("id"));
+            case "artFit":
+            {
+                string png=Field("png");
+                if(png.Length>32*1024*1024)throw new InvalidDataException("图片超过 24 MiB");
+                var fit=body.GetProperty("fit").Deserialize<ArtFit>(Json);
+                ArtFit.Check(fit);
+                return Convert.ToBase64String(ArtFitter.Fit(Convert.FromBase64String(png),Field("kind"),fit!));
+            }
             case "ancientCatalog":return game.AncientCatalog(Current());
             case "refresh":await game.RefreshSources();return game.Catalog();
             case "projects":return store.List();
@@ -240,9 +253,13 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
             case "sample":return Defaults.Showcase();
             case "save":{
                 var candidate=Current();
-                bool changed=ProjectCompletion.Apply(candidate,game);
-                var (ids,revision)=store.Save(candidate,Revision());
-                if(body.TryGetProperty("sync",out var sync)&&sync.GetBoolean())return new{ids,completed=changed?candidate:null,revision};
+                // Delete/undo stores the exact editor state. Completion would recreate dangling references.
+                bool quickEdit=body.TryGetProperty("quickEdit",out var quick)&&quick.GetBoolean();
+                var expected=Revision();
+                if(quickEdit&&expected==null)throw new ArgumentException("快捷编辑缺少工程版本");
+                // Completion must run after the user's delta has been rebased onto the latest AI edits.
+                var (ids,revision,completed)=store.Save(candidate,expected,quickEdit?null:game);
+                if(body.TryGetProperty("sync",out var sync)&&sync.GetBoolean())return new{ids,completed,revision};
                 return ids;
             }
             case "delete":return store.Delete(Field("id"),Revision());
@@ -257,17 +274,14 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
                 var p=Current();
                 var output=new ModCodeGenerator(game,p).Generate(false);
                 return new{sources=output.Sources,manifest=output.Manifest,localization=output.Files.ToDictionary(x=>x.Key,x=>Encoding.UTF8.GetString(x.Value))};
-            case "build":{
-                var candidate=Current();
-                var result=await builder.Build(candidate,testOnly:desktop==null);
-                if(desktop!=null&&codex.AutoDeploy)
-                {
-                    var review=await builder.Review(candidate);
-                    result=result with {Deployment=review.Conflicts.Length==0 && review.Pause.Length==0 && review.Resume==""
-                        ?await builder.Deploy(candidate,review.Stamp):"review"};
-                }
-                return result;
+            case "quickReplace":{
+                bool Flag(string key)=>body.TryGetProperty(key,out var value)&&value.GetBoolean();
+                var editor=body.TryGetProperty("project",out _)?Current():null;
+                string id=Id(body.TryGetProperty("id",out _)?Field("id"):editor?.Id??throw new ArgumentException("请选择要替换的工程。"));
+                var (result,revision)=await codex.QuickReplace(id,Flag("closeGame"),Flag("launchGame"),CancellationToken.None,editor,Revision());
+                return new{result.Locked,result.Message,result.Milliseconds,result.PackSkipped,result.Build,revision};
             }
+            case "build":return await builder.Build(Current(),testOnly:desktop==null);
             case "log":return builder.Log;
             case "deploymentReview":{
                 if(desktop==null)throw new InvalidOperationException("自检禁止读取个人模组");
