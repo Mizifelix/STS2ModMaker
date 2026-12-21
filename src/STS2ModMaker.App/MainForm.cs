@@ -17,13 +17,17 @@ sealed class MainForm : Form
     readonly Label loading=new(){Text="尖 塔 工 坊    /    正在整理藏书…",Dock=DockStyle.Fill,ForeColor=Color.Wheat,TextAlign=ContentAlignment.MiddleCenter};
     readonly CancellationTokenSource stop=new();
     readonly RegisteredWaitHandle registration;
+    readonly RegisteredWaitHandle? setupRegistration;
+    SetupWizardForm? wizard;
     readonly bool smoke;
+    readonly bool isolated;
     LocalApiServer? api;
     Process? browser;
     public int ExitCode {get;private set;}
-    public MainForm(bool smoke, EventWaitHandle wake)
+    public MainForm(bool smoke, EventWaitHandle wake,EventWaitHandle configure)
     {
         this.smoke=smoke;
+        isolated=smoke||Environment.GetEnvironmentVariable("STS2_VERIFY_PIDS")=="1";
         Text="尖塔工坊  ·  AI 助手  ·  杀戮尖塔 2 Mod 制作器";
         Icon=Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         MinimumSize=new Size(1080,700);
@@ -33,11 +37,35 @@ sealed class MainForm : Form
         Controls.Add(loading);
         int dark=1;
         DwmSetWindowAttribute(Handle,20,ref dark,sizeof(int));
-        registration=ThreadPool.RegisterWaitForSingleObject(wake,(_,_)=> BeginInvoke(()=>{
+        void ActivateWorkshop()
+        {
             if(WindowState==FormWindowState.Minimized) WindowState=FormWindowState.Normal;
             Show();Activate(); BringToFront();
+        }
+        registration=ThreadPool.RegisterWaitForSingleObject(wake,(_,_)=>BeginInvoke(ActivateWorkshop),null,-1,false);
+        if(!isolated)setupRegistration=ThreadPool.RegisterWaitForSingleObject(configure,(_,_)=>BeginInvoke(()=>{
+            ActivateWorkshop();
+            OpenSetup();
         }),null,-1,false);
         Shown+=Start;
+    }
+
+    void OpenSetup()
+    {
+        if(wizard!=null){wizard.Activate();return;}
+        string config=Local("game.path");
+        try
+        {
+            using var dialog=new SetupWizardForm(File.Exists(config)?File.ReadAllText(config):Game,[Game],true);
+            wizard=dialog;
+            // The running index, API and deployment target must stay on the same install.
+            if(dialog.ShowDialog(this)==DialogResult.OK)Write(config,dialog.SelectedGame);
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this,e.Message,"无法读写游戏路径",MessageBoxButtons.OK,MessageBoxIcon.Error);
+        }
+        finally{wizard=null;}
     }
     async void Start(object? sender, EventArgs args)
     {
@@ -46,7 +74,6 @@ sealed class MainForm : Form
             var child=new ChildRunner(stop.Token);
             var game=new GameDecompiler(child);
             var builder=new ModBuilder(game,child);
-            bool isolated=smoke||Environment.GetEnvironmentVariable("STS2_VERIFY_PIDS")=="1";
             ProjectStore store=new(isolated?Cache("checks","projects"):Local("projects"));
             if(smoke) Smoke.Begin();
             await Task.Run(()=>smoke?game.RefreshSources():game.Scan());
@@ -84,6 +111,7 @@ sealed class MainForm : Form
         {
             ExitCode=1;
             if(smoke) Smoke.Note("FAIL "+e);
+            else if(isolated) File.WriteAllText(Cache("verify-error.txt"),"FAIL "+e);
             else MessageBox.Show(this,e.Message,"工坊错误",MessageBoxButtons.OK,MessageBoxIcon.Error);
             Close();
         }
@@ -225,7 +253,7 @@ sealed class MainForm : Form
         var exe=(from d in new[]{Environment.SpecialFolder.ProgramFilesX86,Environment.SpecialFolder.ProgramFiles,Environment.SpecialFolder.LocalApplicationData}
             from n in new[]{@"Microsoft\Edge\Application\msedge.exe",@"Google\Chrome\Application\chrome.exe"}
             let f=Path.Combine(Environment.GetFolderPath(d),n) where File.Exists(f) select f).FirstOrDefault()
-            ?? throw new FileNotFoundException("WebView2 不可用，未找到 Edge/Chrome，请检查 cache/webview-error.txt");
+            ?? throw new FileNotFoundException("未找到 WebView2 或 Edge/Chrome。请双击「重新配置游戏路径与环境.cmd」安装 WebView2 运行时。");
         var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true};
         foreach(var a in new[]{"--app="+api!.Origin+"/","--user-data-dir="+Cache("fallback"),"--no-first-run","--disable-background-mode","--disable-background-networking"}) info.ArgumentList.Add(a);
         browser=Process.Start(info)!;
@@ -236,6 +264,11 @@ sealed class MainForm : Form
     }
     object? Desktop(string name,Project? p) => Invoke(new Func<object?>(()=>
     {
+        if(name=="setup")
+        {
+            BeginInvoke(OpenSetup);
+            return "游戏路径修改后，下次启动工坊生效。";
+        }
         if(name is "png" or "import")
         {
             using var pick=new OpenFileDialog{Filter=name=="png"?"PNG 图像|*.png":"工程 JSON|*.json",RestoreDirectory=true};
@@ -279,6 +312,7 @@ sealed class MainForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         registration.Unregister(null);
+        setupRegistration?.Unregister(null);
         stop.Cancel();
         api?.Dispose();
         view.Dispose();

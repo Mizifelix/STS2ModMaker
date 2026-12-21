@@ -44,7 +44,10 @@
 <body>
 <header>
   <div class="brand"><svg viewBox="0 0 48 50" fill="none"><path d="M24 2 45 13v24L24 48 3 37V13Z" stroke="#daa65f" stroke-width="1.5"/><path d="M24 6 19 21l2 2-6 9L9 35h30l-7-4-5-8 2-2Z" fill="#ffd38d"/><path d="M24 6 19 21l2 2-6 9L9 35h15Z" fill="#75c9b8"/><path d="m24 20-3 6 3 4 3-4z" fill="#182033"/><path d="m11 14 1 4 3 1-3 1-1 4-1-4-3-1 3-1zm26 0 1 4 3 1-3 1-1 4-1-4-3-1 3-1zM21 38h6l-3 4z" fill="#efbd84"/></svg>
-   <div>尖塔工坊<button type="button" class="releaseLink" data-act="workshopAbout" title="复制发行版链接或 AI 改造命令">开源与升级</button></div></div>
+   <div>尖塔工坊<div class="row">
+    <button type="button" class="releaseLink" data-act="setup" title="选择游戏目录，检查 WebView2 和 .NET 10 SDK">路径与环境</button>
+    <button type="button" class="releaseLink" data-act="workshopAbout" title="复制发行版链接或 AI 改造命令">开源与升级</button>
+   </div></div></div>
   <div id="top" class="row stretch"></div>
   <div id="multiActions" role="group" aria-label="多选操作" hidden>
     <b id="multiCount" aria-live="polite"></b>

@@ -48,7 +48,13 @@ static class Workspace
             throw new ArgumentException($"ID「{value}」须以英文字母起始，仅限字母、数字和下划线，最多 64 字符，不能为设备名。");
         return value;
     }
-    public static void Init(bool headless)
+    internal static string[] ScanGames(string? configured) =>
+        SteamPaths.Candidates(Root,configured,SteamPaths.ClientDirectory(),SteamPaths.FixedDrives());
+
+    internal static string? AutoSelect(string? configured,string[] games,bool setup) =>
+        setup ? null : configured ?? (games.Length==1 ? games[0] : null);
+
+    public static bool Init(bool headless,bool setup=false)
     {
         var tmp = Directory.CreateDirectory(Cache("tmp")).FullName;
         void Set(string k,string v) => Environment.SetEnvironmentVariable(k,v);
@@ -63,17 +69,31 @@ static class Workspace
         Directory.SetCurrentDirectory(Root);
         string config = Local("game.path");
         string? configured = File.Exists(config) ? File.ReadAllText(config).Trim() : null;
-        var selected = SteamPaths.Find(Root, configured, SteamPaths.ClientDirectory());
-        if (selected == null)
+        var selected=SteamPaths.Configured(Root,configured);
+        if(headless)
         {
-            if (headless) throw new DirectoryNotFoundException($"未找到游戏，请将游戏根目录写入 {config}");
-            using var dialog = new FolderBrowserDialog { Description="选择含 SlayTheSpire2.pck 的游戏根目录" };
-            if (dialog.ShowDialog()!=DialogResult.OK || !SteamPaths.IsGame(dialog.SelectedPath)) throw new DirectoryNotFoundException("游戏目录必须包含 SlayTheSpire2.pck 和 data_sts2_windows_x86_64 下的 sts2.dll。");
-            selected = dialog.SelectedPath;
+            Game=selected ?? SteamPaths.Find(Root,null,SteamPaths.ClientDirectory())
+                ?? throw new DirectoryNotFoundException($"未找到游戏，请将游戏根目录写入 {config}");
+            InitWebView();
+            return true;
+        }
+        InitWebView();
+        if(selected==null || setup)
+        {
+            // Never hold the first window indefinitely for a slow local drive.
+            var scan=Task.Run(()=>ScanGames(configured));
+            string[] games=scan.Wait(TimeSpan.FromSeconds(3)) ? scan.Result : [];
+            if(AutoSelect(selected,games,setup) is {} single)selected=single;
+            else
+            {
+                using var dialog=new SetupWizardForm(selected,games,false);
+                if(dialog.ShowDialog()!=DialogResult.OK)return false;
+                selected=dialog.SelectedGame;
+            }
         }
         Game = selected;
         if (configured!=Game) Write(config,Game);
-        InitWebView();
+        return true;
     }
 
     internal static void InitWebView()

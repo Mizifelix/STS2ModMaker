@@ -10,9 +10,11 @@
     <Nullable>enable</Nullable>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishSingleFile>true</PublishSingleFile>
-    <SelfContained>false</SelfContained>
+    <SelfContained>true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
-    <Version>1.0.8</Version>
+    <Version>1.0.9</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <DebugType>none</DebugType>
     <Deterministic>true</Deterministic>
     <NuGetAudit>false</NuGetAudit>

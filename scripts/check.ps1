@@ -11,11 +11,14 @@ foreach ($file in Get-ChildItem "$app\wwwroot" -Filter *.js) {
 'PASS JS and PowerShell syntax'
 Push-Location $root
 try {
-    dotnet run --project tests/SteamPaths/SteamPaths.csproj -c Release
+    $manifest = & "$PSScriptRoot\package.ps1" -ListFiles
+    dotnet run --project tests/SteamPaths/SteamPaths.csproj -c Release -- @manifest
     if ($LASTEXITCODE) { throw 'Steam path test failed' }
 } finally { Pop-Location }
 
 function Test-Workshop([string]$mode, [string]$report) {
+    $version = ([xml](Get-Content -LiteralPath "$app\STS2ModMaker.App.csproj" -Raw)).Project.PropertyGroup.Version
+    if ((Get-Item -LiteralPath "$root\STS2ModMaker.exe").VersionInfo.ProductVersion -cne $version) { throw 'Rebuild before checking the desktop EXE.' }
     $p = Start-Process -FilePath "$root\STS2ModMaker.exe" -ArgumentList $mode -WorkingDirectory $root -PassThru -Wait -WindowStyle Hidden
     if (Test-Path "$cache\$report") { Get-Content "$cache\$report" }
     if ($p.ExitCode -ne 0) { throw "$mode failed ($($p.ExitCode))" }

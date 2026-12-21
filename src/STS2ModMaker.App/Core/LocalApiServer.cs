@@ -294,7 +294,7 @@ sealed class LocalApiServer(GameDecompiler game,ProjectStore store,ModBuilder bu
                 if(desktop==null) throw new InvalidOperationException("自检禁止部署");
                 ProjectCompletion.Apply(project,game);
                 return await builder.Deploy(project,Field("stamp"));
-            case "import":case "png":case "game":case "mods":return Action(name);
+            case "setup":case "import":case "png":case "game":case "mods":return Action(name);
             case "export":case "exportPng":case "dist":case "generated":return Action(name,Current());
             default:throw new ArgumentException("未知操作："+name);
         }

@@ -29,6 +29,7 @@ sealed class ModBuilder(GameDecompiler game, ChildRunner child,string? checkFold
     }
     public async Task Warm(CancellationToken ct)
     {
+        if(SetupEnvironment.SdkHost() is not {} dotnet)return;
         var p=Defaults.Showcase();
         var cwd=Directory.CreateDirectory(Cache("warm-restore")).FullName;
         var file=p.Id+".csproj";
@@ -36,7 +37,7 @@ sealed class ModBuilder(GameDecompiler game, ChildRunner child,string? checkFold
         string stamp=Stamp(project,cwd),marker=Path.Combine(cwd,"restore.sha");
         if(File.Exists(marker)&&File.ReadAllText(marker)==stamp&&File.Exists(Path.Combine(cwd,"obj","project.assets.json")))return;
         Update(Path.Combine(cwd,file),project);
-        await child.Run(ct,"dotnet.exe",cwd,"restore",file,"--configfile",Local("NuGet.Config"),"--disable-build-servers");
+        await child.Run(ct,dotnet,cwd,"restore",file,"--configfile",Local("NuGet.Config"),"--disable-build-servers");
         File.WriteAllText(marker,stamp);
     }
     internal static bool NeedsCompile(GameDecompiler game,Project before,Generated after)
@@ -62,6 +63,8 @@ sealed class ModBuilder(GameDecompiler game, ChildRunner child,string? checkFold
         {
             var id=Id(p.Id);
             Log="正在生成 "+id+"…";
+            var dotnet=testOnly && Game=="" ? "dotnet.exe" : SetupEnvironment.SdkHost() ?? throw new InvalidOperationException(
+                "编译 Mod 需要 .NET 10 SDK x64。请打开左上角「路径与环境」安装后重试。未安装时仍可浏览和编辑工程。");
             var generator=new ModCodeGenerator(game,p);
             if(!testOnly && (compileOnly || generated!=null))throw new ArgumentException("校验输入不能用于发布。");
             var output=generated??generator.Generate(!compileOnly);
@@ -85,7 +88,7 @@ sealed class ModBuilder(GameDecompiler game, ChildRunner child,string? checkFold
             bool restored=File.Exists(marker)&&File.ReadAllText(marker)==stamp&&File.Exists(Path.Combine(work,"obj","project.assets.json"));
             if(compileOnly && !restored)
             {
-                await child.Run(token,"dotnet.exe",work,"restore",id+".csproj","--configfile",Local("NuGet.Config"),"--disable-build-servers");
+                await child.Run(token,dotnet,work,"restore",id+".csproj","--configfile",Local("NuGet.Config"),"--disable-build-servers");
                 File.WriteAllText(marker,stamp);
                 restored=true;
             }
@@ -95,7 +98,7 @@ sealed class ModBuilder(GameDecompiler game, ChildRunner child,string? checkFold
                 ..(changed?new[]{"--no-incremental"}:Array.Empty<string>()),
                 "-p:RestoreConfigFile="+Local("NuGet.Config"),"-warnaserror","--nologo"];
             Log="> dotnet "+string.Join(" ",args.Select(x=>x.Contains(' ')?'"'+x+'"':x))+"\n";
-            var stdout=await child.Run(token,"dotnet.exe",work,args);
+            var stdout=await child.Run(token,dotnet,work,args);
             Log+=stdout;
             if(!restored)File.WriteAllText(marker,stamp);
             Log+=$"\n纹理缓存：命中 {generator.TextureHits}（内存 {generator.MemoryHits}）/ 新编码 {generator.TextureMisses} · {generator.TextureElapsed.TotalMilliseconds:F1} ms\n";

@@ -725,6 +725,7 @@ document.addEventListener('click',async ev=>{
  if(!button.dataset.act)return;
  let [act,a,b]=button.dataset.act.split(':'),i=p&&current();
  switch(act){
+ case 'setup':return say(await api('setup'));
  case 'workshopAbout':
   return openDialog('尖塔工坊 · 开源与升级',`<section class="releaseInfo">
    <h3>下载新版本</h3>

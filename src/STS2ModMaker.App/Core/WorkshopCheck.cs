@@ -5,12 +5,46 @@ namespace Maker.Core;
 // This mode must not initialize Steam, read an installed game, open a browser, or call an AI provider.
 static class WorkshopCheck
 {
+    static void CheckSetup(TextWriter log)
+    {
+        if(!SetupEnvironment.HasSdk10("8.0.408 [SDK]\r\n10.0.101 [SDK x64]\r\n") ||
+           !SetupEnvironment.HasSdk10("10.0.100") ||
+           new[]{"","8.0.401 [SDK]\n9.0.302 [SDK]","10.0.1 [shared]","10.0.100-preview.1 [SDK]",
+               "Microsoft.NETCore.App 10.0.1 [shared]","110.0.100 [SDK]"}.Any(SetupEnvironment.HasSdk10))
+            throw new InvalidDataException("SDK 版本解析错误");
+        foreach(var prefix in new[]{"Temp1_","RAR$","7z","Bandizip"})
+            if(!SetupEnvironment.IsArchivePreview(Path.Combine(Root,"Temp",prefix+"123","工坊")) ||
+               !SetupEnvironment.IsArchivePreview(Path.Combine(Root,"临时",prefix+"123"),Local("临时")) ||
+               SetupEnvironment.IsArchivePreview(Path.Combine(Root,"下载",prefix+"123")))
+                throw new InvalidDataException("临时解压目录判断错误："+prefix);
+        if(SetupEnvironment.IsArchivePreview(Local("Temp","普通目录")) ||
+           AutoSelect("saved",["other"],false)!="saved" || AutoSelect(null,["only"],false)!="only" ||
+           AutoSelect(null,[],false)!=null || AutoSelect(null,["a","b"],false)!=null ||
+           AutoSelect("saved",["saved"],true)!=null)
+            throw new InvalidDataException("首次运行或手动重配选择错误");
+        log.WriteLine("PASS SDK 10 / missing / old / preview, archive preview directories, saved + unique + ambiguous game paths");
+
+        (string[] Args,Program.Mode Expected)[] checks=[
+            ([],Program.Mode.Desktop),(["--setup"],Program.Mode.Setup),
+            (["--workshop-check"],Program.Mode.Check),(["--workshop-ui-check"],Program.Mode.UiCheck),
+            (["--smoke-test"],Program.Mode.Smoke),(["--ancient-bundle"],Program.Mode.Bundle),
+            (["--ancient-scene-check"],Program.Mode.Scene),(["--ancient-scene-check","--offline"],Program.Mode.OfflineScene),
+            (["--codex-offline-probe","probe"],Program.Mode.Probe),(["--setup","--workshop-check"],Program.Mode.Invalid),
+            (["--smoke-test","--setup"],Program.Mode.Smoke),(["--codex-offline-probe","--setup"],Program.Mode.Probe)
+        ];
+        foreach(var (args,expected) in checks)
+            if(Program.Parse(args)!=expected)throw new InvalidDataException("启动分支错误："+string.Join(' ',args));
+        if(Application.OpenForms.Count!=0)throw new InvalidDataException("离线检查不应创建窗口");
+        log.WriteLine("PASS --setup and non-interactive CLI routing, no open forms");
+    }
+
     internal static int Run()
     {
         Directory.CreateDirectory(Cache("checks"));
         using var log=new StreamWriter(Cache("workshop-check.txt"));
         try
         {
+            CheckSetup(log);
             foreach(string name in new[]{"WebView2Loader.dll","web/index.html","web/app.js","web/tasks.js","web/ancientStudio.js","web/autofit.js","web/autofit.css","web/marquee.js","web/marquee.css"})
                 if(Resource(name).Length==0)throw new InvalidDataException(name);
             log.WriteLine("PASS embedded WebView2 loader and desktop assets");
